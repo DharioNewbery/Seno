@@ -89,10 +89,23 @@ type TesteCarga struct {
 // Snapshot integral por chamada; quem persiste é a API (job periódico —
 // decisão da Fase 7).
 type EstadoAtividade struct {
-	MonitorID string          `json:"monitor_id"`
-	Status    string          `json:"status"` // ativa | encerrada | cancelada
-	Agregados AgregadosEstado `json:"agregados"`
-	Alunos    []EstadoAluno   `json:"alunos"`
+	MonitorID    string             `json:"monitor_id"`
+	Status       string             `json:"status"` // ativa | encerrada | cancelada
+	TotalTarefas int                `json:"total_tarefas,omitempty"`
+	Agregados    AgregadosEstado    `json:"agregados"`
+	Fila         *EstadoFilaMonitor `json:"fila,omitempty"`
+	Alunos       []EstadoAluno      `json:"alunos"`
+}
+
+// EstadoFilaMonitor resume a fila de jobs e correções automáticas do Monitor.
+type EstadoFilaMonitor struct {
+	Agendados           int        `json:"agendados"`
+	Executando          int        `json:"executando"`
+	Falhou5m            int        `json:"falhou_5m"`
+	IdadeMaisAntigoSeg  int64      `json:"idade_mais_antigo_seg"`
+	CorrecoesPendentes  int        `json:"correcoes_pendentes"`
+	CorrecoesExecutando int        `json:"correcoes_executando"`
+	UltimaExecucaoEm    *time.Time `json:"ultima_execucao_em,omitempty"`
 }
 
 // AgregadosEstado do painel do professor (§6).
@@ -106,13 +119,32 @@ type AgregadosEstado struct {
 // EstadoAluno do listado do aluno na API (§6). Estado: "pendente"
 // (não abriu) | "aberta" | "entregue" (atraso vai no agregado).
 type EstadoAluno struct {
-	AlunoAPIID      int64      `json:"aluno_api_id"`
-	Estado          string     `json:"estado"`
-	NT              int        `json:"n_t"`
-	UltimaSubmissao *time.Time `json:"ultima_submissao"`
-	PrazoEfetivo    *time.Time `json:"prazo_efetivo"`
-	NotaAuto        *float64   `json:"nota_auto"`
-	CorrecaoStatus  string     `json:"correcao_status"`
+	AlunoAPIID         int64      `json:"aluno_api_id"`
+	Estado             string     `json:"estado"`
+	NT                 int        `json:"n_t"`
+	AbertaEm           *time.Time `json:"aberta_em,omitempty"`
+	Revisao            int        `json:"revisao,omitempty"`
+	TarefasRespondidas int        `json:"tarefas_respondidas,omitempty"`
+	UltimoAutosaveEm   *time.Time `json:"ultimo_autosave_em,omitempty"`
+	UltimaSubmissao    *time.Time `json:"ultima_submissao"`
+	Atrasada           bool       `json:"atrasada,omitempty"`
+	PrazoEfetivo       *time.Time `json:"prazo_efetivo"`
+	NotaAuto           *float64   `json:"nota_auto"`
+	CorrecaoStatus     string     `json:"correcao_status"`
+}
+
+// TentativaMonitorDetalhes transporta o rascunho em andamento de um aluno no Monitor
+// para inspeção sob demanda pelo professor dono da turma (via proxy HMAC na API).
+type TentativaMonitorDetalhes struct {
+	MonitorID       string                             `json:"monitor_id"`
+	AtribuicaoAPIID int64                              `json:"atribuicao_api_id"`
+	AlunoAPIID      int64                              `json:"aluno_api_id"`
+	AbertaEm        time.Time                          `json:"aberta_em"`
+	FimReal         time.Time                          `json:"fim_real"`
+	Revisao         int                                `json:"revisao"`
+	Respostas       map[string]string                  `json:"respostas"`
+	Arquivos        map[string]ArquivoSubmetidoMonitor `json:"arquivos,omitempty"`
+	Atividade       AtividadeInfoMonitor               `json:"atividade"`
 }
 
 // PacoteSubmissaoMonitor transfere a submissão definitiva e o resultado da
