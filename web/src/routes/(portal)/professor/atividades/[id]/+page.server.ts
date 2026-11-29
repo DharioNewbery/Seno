@@ -1,4 +1,5 @@
 import {
+  criarTarefa,
   duplicarAtividade,
   editarAtividade,
   excluirAtividade,
@@ -6,17 +7,27 @@ import {
   mensagemDaApi,
   montarConteudo,
   verAtividadePorId,
+  type TarefaAtividade,
+  type TipoTarefa,
 } from "#lib/server/ensino";
+import type { PayloadTarefaSalvar } from "#lib/atividade-editor";
 import { fail, redirect, type Actions } from "@sveltejs/kit";
 import type { PageServerLoad } from "./$types";
 
 import { tokenDaSessao } from "#lib/server/sessao";
 
-interface Atributo {
-  tarefa_id: number;
-  valor_pts: number;
-  linguagem: string;
-}
+const EXTENSOES_PADRAO_ARQUIVO = [
+  ".pdf",
+  ".zip",
+  ".txt",
+  ".md",
+  ".py",
+  ".c",
+  ".cpp",
+  ".png",
+  ".jpg",
+];
+const MAX_BYTES_PADRAO_ARQUIVO = 10 * 1024 * 1024;
 
 export const load: PageServerLoad = async ({
   locals,
@@ -38,9 +49,10 @@ export const load: PageServerLoad = async ({
       id,
       atividade:
         (ra.body as {
+          id?: number;
           nome?: string;
           bloqueada?: boolean;
-          tarefas?: unknown[];
+          tarefas?: TarefaAtividade[];
         } | null) ?? null,
       tarefas:
         (
@@ -48,7 +60,8 @@ export const load: PageServerLoad = async ({
             tarefas?: {
               id: number;
               nome: string;
-              tipo?: "programacao" | "arquivo_submissao";
+              enunciado?: string;
+              tipo?: TipoTarefa;
             }[];
           } | null
         )?.tarefas ?? [],
@@ -67,32 +80,125 @@ export const actions: Actions = {
     const form = await evento.request.formData();
     const nome = String(form.get("nome") ?? "").trim();
     if (!nome) return fail(422, { erro: "Informe o nome da atividade." });
-    let atributos: Atributo[];
+
+    let itens: PayloadTarefaSalvar[];
     try {
-      atributos = JSON.parse(String(form.get("tarefas") ?? "[]"));
+      itens = JSON.parse(String(form.get("tarefas") ?? "[]"));
     } catch {
       return fail(422, { erro: "Lista de tarefas inválida." });
     }
-    if (
-      !Array.isArray(atributos) ||
-      atributos.length === 0 ||
-      !atributos.every(
-        (a) =>
-          Number.isInteger(a?.tarefa_id) &&
-          Number.isInteger(a?.valor_pts) &&
-          ["python", "c", "cpp", ""].includes(a?.linguagem ?? ""),
-      )
-    ) {
+
+    if (!Array.isArray(itens) || itens.length === 0) {
       return fail(422, {
-        erro: "Tarefas inválidas: verifique linguagem/pontos.",
+        erro: "Adicione pelo menos uma tarefa antes de salvar a atividade.",
       });
     }
-    const ordemAtributos = atributos.map((a, i) => ({ ...a, ordem: i + 1 }));
+
+    // Validação prévia de todos os itens antes de criar qualquer tarefa nova no banco.
+    for (let i = 0; i < itens.length; i++) {
+      const item = itens[i];
+      if (!item || !Number.isInteger(item.valor_pts) || item.valor_pts < 0) {
+        return fail(422, {
+          erro: `Pontuação inválida na tarefa #${i + 1}.`,
+        });
+      }
+      if (!["python", "c", "cpp", ""].includes(item.linguagem ?? "")) {
+        return fail(422, {
+          erro: `Linguagem inválida na tarefa #${i + 1}.`,
+        });
+      }
+      if (item.nova) {
+        const nomeTarefa = String(item.nome ?? "").trim();
+        const enunciado = String(item.enunciado ?? "").trim();
+        if (!nomeTarefa) {
+          return fail(422, {
+            erro: `Informe o título da nova tarefa #${i + 1}.`,
+          });
+        }
+        if (nomeTarefa.length > 128) {
+          return fail(422, {
+            erro: `Título da tarefa #${i + 1} excede 128 caracteres.`,
+          });
+        }
+        if (!enunciado) {
+          return fail(422, {
+            erro: `Informe o enunciado da nova tarefa #${i + 1}.`,
+          });
+        }
+      } else {
+        if (!Number.isInteger(item.tarefa_id) || (item.tarefa_id ?? 0) < 1) {
+          return fail(422, {
+            erro: `Referência inválida na tarefa #${i + 1}.`,
+          });
+        }
+      }
+    }
+
+    const ordemAtributos: {
+      tarefa_id: number;
+      ordem: number;
+      valor_pts: number;
+      linguagem: string;
+    }[] = [];
+
+    for (let i = 0; i < itens.length; i++) {
+      const item = itens[i]!;
+      let tarefaId: number;
+      let linguagem = item.linguagem;
+
+      if (item.nova) {
+        const tipo: TipoTarefa =
+          item.tipo === "arquivo_submissao"
+            ? "arquivo_submissao"
+            : "programacao";
+        const rNova = await criarTarefa(evento.request, token, {
+          nome: String(item.nome ?? "").trim(),
+          enunciado: String(item.enunciado ?? "").trim(),
+          tipo,
+          ...(tipo === "arquivo_submissao"
+            ? {
+                config_arquivo: {
+                  extensoes_permitidas: EXTENSOES_PADRAO_ARQUIVO,
+                  max_bytes: MAX_BYTES_PADRAO_ARQUIVO,
+                },
+                testes: [],
+              }
+            : { testes: [] }),
+        });
+        if (rNova.status === 401) redirect(303, "/");
+        if (!rNova.ok) {
+          return fail(rNova.status || 500, {
+            erro: mensagemDaApi(
+              rNova.body,
+              `Não foi possível salvar a nova tarefa #${i + 1}.`,
+            ),
+          });
+        }
+        const novaId = (rNova.body as { id?: number } | null)?.id;
+        if (!novaId || !Number.isInteger(novaId)) {
+          return fail(500, {
+            erro: `Resposta inválida ao criar a tarefa #${i + 1}.`,
+          });
+        }
+        tarefaId = novaId;
+        linguagem = tipo === "arquivo_submissao" ? "" : linguagem || "python";
+      } else {
+        tarefaId = item.tarefa_id!;
+      }
+
+      ordemAtributos.push({
+        tarefa_id: tarefaId,
+        ordem: i + 1,
+        valor_pts: item.valor_pts,
+        linguagem,
+      });
+    }
+
     const r = await editarAtividade(evento.request, token, id, {
       nome,
       conteudo: montarConteudo(
         nome,
-        atributos.map((a) => ({
+        ordemAtributos.map((a) => ({
           id: a.tarefa_id,
           valor_pts: a.valor_pts,
           linguagem: a.linguagem,
