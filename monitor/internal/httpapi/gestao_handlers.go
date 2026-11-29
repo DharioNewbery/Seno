@@ -105,3 +105,22 @@ func (d *Dependencies) ObterSubmissao(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, detalhes)
 }
+
+// ObterTentativa — GET /interna/v1/atividades/:monitor_id/alunos/:aluno_id/tentativa
+func (d *Dependencies) ObterTentativa(c *gin.Context) {
+	if !d.autenticarInternoHMAC(c) {
+		return
+	}
+	mid := c.Param("monitor_id")
+	alunoID, err := strconv.ParseInt(c.Param("aluno_id"), 10, 64)
+	if err != nil || alunoID < 1 {
+		respondErro(c, http.StatusBadRequest, contract.CodeValidacao, "aluno_id inválido.", nil)
+		return
+	}
+	detalhes, err := d.TentativaS.ObterDetalhesAdmin(c.Request.Context(), mid, alunoID)
+	if err != nil {
+		respondErro(c, http.StatusNotFound, contract.CodeNaoEncontrado, err.Error(), nil)
+		return
+	}
+	c.JSON(http.StatusOK, detalhes)
+}

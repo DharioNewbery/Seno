@@ -59,6 +59,7 @@ func RegisterRoutes(r *gin.Engine, d *Dependencies) {
 	r.POST("/interna/v1/atividades/:monitor_id/alunos/:aluno_id/reexecutar", d.ReexecutarCorrecao)
 	r.DELETE("/interna/v1/atividades/:monitor_id/alunos/:aluno_id/submissao", d.ExcluirSubmissao)
 	r.GET("/interna/v1/atividades/:monitor_id/alunos/:aluno_id/submissao", d.ObterSubmissao)
+	r.GET("/interna/v1/atividades/:monitor_id/alunos/:aluno_id/tentativa", d.ObterTentativa)
 	r.POST("/interna/v1/atividades/:monitor_id/alunos/:aluno_id/coletar", d.ColetarTentativa)
 
 	// rotas de aluno: sessão obrigatória + bloqueio final + guarda de Origin
