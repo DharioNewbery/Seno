@@ -190,15 +190,11 @@
             placeholder="Ex: Prova 1"
           />
         </label>
-        <p class="dica">
-          A atividade será criada vazia e você irá direto para a tela de edição
-          para importar e organizar as tarefas.
-        </p>
         <div class="modal-acoes">
-          <button type="button" class="peq" onclick={fecharModalCriar}>
+          <button type="button" class="btn-cancelar" onclick={fecharModalCriar}>
             Cancelar
           </button>
-          <button type="submit" class="nova">Criar e editar</button>
+          <button type="submit" class="nova">Criar</button>
         </div>
       </form>
     </div>
@@ -238,7 +234,7 @@
         <div class="modal-acoes">
           <button
             type="button"
-            class="peq"
+            class="btn-cancelar"
             onclick={() => (excluindo = null)}
           >
             Cancelar
@@ -322,6 +318,31 @@
   .modal-acoes {
     display: flex;
     justify-content: flex-end;
+    align-items: center;
     gap: 0.5rem;
+  }
+
+  .btn-cancelar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--seno-white);
+    color: var(--seno-gray-700);
+    border: 1px solid var(--seno-gray-300);
+    border-radius: var(--raio-md);
+    padding: 0.45rem 0.9rem;
+    font-family: inherit;
+    font-size: 0.9rem;
+    font-weight: 500;
+    line-height: 1.4;
+    cursor: pointer;
+    transition:
+      background-color 0.12s,
+      border-color 0.12s;
+  }
+
+  .btn-cancelar:hover {
+    background: var(--seno-gray-50);
+    border-color: var(--seno-gray-500);
   }
 </style>
