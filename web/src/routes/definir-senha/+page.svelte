@@ -5,12 +5,21 @@
   let { data }: PageProps = $props();
 
   let senha = $state("");
+  let confirmarSenha = $state("");
   let enviando = $state(false);
   let definido = $state(false);
   let erroMensagem = $state("");
 
+  const senhasDiferentes = $derived(
+    confirmarSenha.length > 0 && senha !== confirmarSenha,
+  );
+
   async function definir(evento: SubmitEvent) {
     evento.preventDefault();
+    if (senha !== confirmarSenha) {
+      erroMensagem = "As senhas não coincidem.";
+      return;
+    }
     enviando = true;
     erroMensagem = "";
     try {
@@ -63,10 +72,23 @@
           required
         />
       </label>
-      {#if erroMensagem}
+      <label>
+        <span>Confirme sua senha</span>
+        <input
+          type="password"
+          bind:value={confirmarSenha}
+          autocomplete="new-password"
+          minlength={8}
+          aria-invalid={senhasDiferentes}
+          required
+        />
+      </label>
+      {#if senhasDiferentes}
+        <p class="erro" role="alert">As senhas não coincidem.</p>
+      {:else if erroMensagem}
         <p class="erro" role="alert">{erroMensagem}</p>
       {/if}
-      <button type="submit" disabled={enviando}>
+      <button type="submit" disabled={enviando || senhasDiferentes}>
         {enviando ? "Definindo..." : "Definir senha"}
       </button>
     </form>
