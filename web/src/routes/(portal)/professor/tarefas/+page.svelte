@@ -1,8 +1,11 @@
 <script lang="ts">
-  // Banco de tarefas: listagem com cards expansíveis, modal de criação de tarefa
-  // com visualização unitária de testes (setas esquerda/direita) e modal de edição de testes.
-  import { page } from "$app/state";
-  import { SvelteURLSearchParams } from "svelte/reactivity";
+  // Banco de tarefas: listagem via ListaDados com modal de inspeção via botão de ação,
+  // modal de criação de tarefa (com visualização unitária de testes) e modal de exclusão.
+  import type { ComponentProps } from "svelte";
+  import { goto } from "$app/navigation";
+  import ListaDados from "#lib/components/ListaDados.svelte";
+  import { soData } from "#lib/formato";
+  import type { Tarefa } from "#lib/server/ensino";
   import {
     adicionarTesteNaLista,
     ajustarIndiceTeste,
@@ -13,17 +16,23 @@
   } from "#lib/tarefas-testes";
   import type { PageProps } from "./$types";
 
+  type ListaTarefasProps = ComponentProps<typeof ListaDados<Tarefa>>;
+
   let { data, form }: PageProps = $props();
 
   const tarefas = $derived(data.tarefas);
 
-  let confirmando = $state<number | null>(null);
-  let expandidos = $state<Record<number, boolean>>({});
+  let inspecionando = $state<Tarefa | null>(null);
+  let excluindo = $state<Tarefa | null>(null);
+  let formDuplicar = $state<HTMLFormElement | null>(null);
+  let idDuplicar = $state<number | null>(null);
 
   // Modal de criação de tarefa
   let modalCriarAberto = $state(false);
   let tipo = $state<"programacao" | "arquivo_submissao">("programacao");
-  let extensoesPermitidas = $state(".pdf, .zip, .txt, .md, .py, .c, .cpp, .png, .jpg");
+  let extensoesPermitidas = $state(
+    ".pdf, .zip, .txt, .md, .py, .c, .cpp, .png, .jpg",
+  );
   let maxMb = $state(10);
   let tempoCpu = $state(2000);
   let tempoTotal = $state(5000);
@@ -33,7 +42,9 @@
   let testes = $state<TesteFormulario[]>([]);
   let indiceTeste = $state(0);
   let testesJSON = $derived(JSON.stringify(testes));
-  const testeAtual = $derived(testes[ajustarIndiceTeste(indiceTeste, testes.length)]);
+  const testeAtual = $derived(
+    testes[ajustarIndiceTeste(indiceTeste, testes.length)],
+  );
 
   let modalTesteAberto = $state(false);
   let indiceTesteEditando = $state<number | null>(null);
@@ -47,14 +58,9 @@
     }
   });
 
-  function alternar(id: number) {
-    expandidos[id] = !expandidos[id];
-  }
-
-  function paginadora(delta: number): string {
-    const qs = new SvelteURLSearchParams(page.url.searchParams.toString());
-    qs.set("pagina", String(data.pagina + delta));
-    return `?${qs.toString()}`;
+  function dispararDuplicar(t: Tarefa) {
+    idDuplicar = t.id;
+    queueMicrotask(() => formDuplicar?.requestSubmit());
   }
 
   function abrirModalCriar() {
@@ -120,7 +126,79 @@
     testes = res.lista;
     indiceTeste = res.indice;
   }
+
+  function formatarMb(bytes: number | undefined): string {
+    if (!bytes || bytes <= 0) return "10 MB";
+    return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
+  }
+
+  const colunas: ListaTarefasProps["columns"] = [
+    {
+      key: "nome",
+      label: "Tarefa",
+      sortable: true,
+      primary: true,
+      value: (t) => t.nome,
+    },
+    {
+      key: "tipo",
+      label: "Tipo",
+      sortable: true,
+      custom: true,
+      value: (t) =>
+        t.tipo === "arquivo_submissao" ? "Submissão de arquivo" : "Programação",
+    },
+    {
+      key: "created_at",
+      label: "Criada em",
+      sortable: true,
+      value: (t) => soData(t.created_at),
+    },
+  ];
+
+  const filtros: ListaTarefasProps["filters"] = [
+    { id: "todas", label: "Todas" },
+    {
+      id: "programacao",
+      label: "Programação",
+      predicate: (t) => t.tipo !== "arquivo_submissao",
+    },
+    {
+      id: "arquivo_submissao",
+      label: "Submissão de arquivo",
+      predicate: (t) => t.tipo === "arquivo_submissao",
+    },
+  ];
+
+  const acoes: ListaTarefasProps["actions"] = [
+    {
+      id: "view",
+      label: "Inspecionar",
+      onselect: (t) => (inspecionando = t),
+    },
+    {
+      id: "duplicate",
+      label: "Duplicar",
+      onselect: (t) => dispararDuplicar(t),
+    },
+    {
+      id: "delete",
+      label: "Excluir",
+      onselect: (t) => (excluindo = t),
+    },
+  ];
 </script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === "Escape") {
+      if (modalTesteAberto) fecharModalTeste();
+      else if (modalCriarAberto) fecharModalCriar();
+      else if (inspecionando) inspecionando = null;
+      else if (excluindo) excluindo = null;
+    }
+  }}
+/>
 
 <section class="tarefas">
   {#if data.erro}
@@ -133,160 +211,191 @@
     <p class="aviso ok">{form.ok}</p>
   {/if}
 
-  <div class="cabeca">
-    <h2>Banco de tarefas <span class="total">({data.total})</span></h2>
-    <button type="button" class="nova" onclick={abrirModalCriar}>Criar tarefa +</button>
-  </div>
+  <ListaDados
+    title="Banco de tarefas"
+    subtitle={`${tarefas.length} ${tarefas.length === 1 ? "tarefa" : "tarefas"}`}
+    columns={colunas}
+    rows={tarefas}
+    rowKey={(t) => t.id}
+    filters={filtros}
+    actions={acoes}
+    searchPlaceholder="Buscar tarefa..."
+    onrowclick={(t) => goto(`/professor/tarefas/${t.id}`)}
+    emptyTitle="Nenhuma tarefa criada ainda"
+    emptyText="Crie sua primeira questão para utilizar nas atividades das turmas."
+  >
+    {#snippet header()}
+      <button type="button" class="nova" onclick={abrirModalCriar}>
+        Criar tarefa +
+      </button>
+    {/snippet}
 
-  <ul class="lista">
-    {#each tarefas as t (t.id)}
-      <li class="item-tarefa" class:expandido={expandidos[t.id]}>
-        <div
-          class="card-topo"
-          role="button"
-          tabindex="0"
-          aria-expanded={Boolean(expandidos[t.id])}
-          onclick={() => alternar(t.id)}
-          onkeydown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              alternar(t.id);
-            }
-          }}
+    {#snippet cell(row, col)}
+      {#if col.key === "tipo"}
+        <span
+          class="dl-badge"
+          data-tone={row.tipo === "arquivo_submissao" ? "info" : undefined}
         >
-          <div class="identidade">
-            <svg
-              class="chevron"
-              class:rotacionado={expandidos[t.id]}
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.5"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <polyline points="9 6 15 12 9 18" />
-            </svg>
-            <span class="nome">{t.nome}</span>
-            {#if t.tipo === "arquivo_submissao"}
-              <span class="badge-tipo arquivo">Submissão de arquivo</span>
-            {:else}
-              <span class="badge-tipo prog">Programação</span>
-            {/if}
-          </div>
+          {row.tipo === "arquivo_submissao"
+            ? "Submissão de arquivo"
+            : "Programação"}
+        </span>
+      {/if}
+    {/snippet}
+  </ListaDados>
 
-          <div
-            class="acoes"
-            onclick={(e) => e.stopPropagation()}
-            onkeydown={(e) => e.stopPropagation()}
-            role="toolbar"
-            aria-label="Ações da tarefa"
-            tabindex="-1"
-          >
-            <form method="POST" action="?/duplicar">
-              <input type="hidden" name="id" value={t.id} />
-              <button
-                type="submit"
-                class="btn-icone"
-                title="Duplicar tarefa"
-                aria-label="Duplicar tarefa"
-              >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-              </button>
-            </form>
-
-            {#if confirmando === t.id}
-              <form method="POST" action="?/excluir" class="confirma">
-                <span>Excluir?</span>
-                <input type="hidden" name="id" value={t.id} />
-                <button type="submit" class="peq vermelho">Sim</button>
-                <button
-                  type="button"
-                  class="peq"
-                  onclick={() => (confirmando = null)}
-                >
-                  Não
-                </button>
-              </form>
-            {:else}
-              <button
-                type="button"
-                class="btn-icone vermelho"
-                title="Excluir tarefa"
-                aria-label="Excluir tarefa"
-                onclick={() => (confirmando = t.id)}
-              >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M3 6h18" />
-                  <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
-                  <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
-                  <line x1="10" y1="11" x2="10" y2="17" />
-                  <line x1="14" y1="11" x2="14" y2="17" />
-                </svg>
-              </button>
-            {/if}
-          </div>
-        </div>
-
-        {#if expandidos[t.id]}
-          <div class="card-detalhes">
-            <div class="enunciado-bloco">
-              <span class="enunciado-rotulo">Enunciado</span>
-              {#if t.enunciado && t.enunciado.trim()}
-                <p class="enunciado-texto">{t.enunciado}</p>
-              {:else}
-                <p class="enunciado-vazio">Sem enunciado cadastrado.</p>
-              {/if}
-            </div>
-
-            <div class="rodape-detalhes">
-              <a class="btn-detalhes" href={`/professor/tarefas/${t.id}`}>
-                Ver detalhes →
-              </a>
-            </div>
-          </div>
-        {/if}
-      </li>
-    {:else}
-      <li class="vazio">Nenhuma tarefa. Crie a primeira questão.</li>
-    {/each}
-  </ul>
-
-  <div class="paginacao">
-    <a href={paginadora(-1)} class:desab={data.pagina <= 1}>← Anterior</a>
-    <span>Página {data.pagina}</span>
-    <a href={paginadora(1)} class:desab={data.pagina * data.por >= data.total}>
-      Próxima →
-    </a>
-  </div>
+  <form method="POST" action="?/duplicar" bind:this={formDuplicar} hidden>
+    <input type="hidden" name="id" value={idDuplicar ?? ""} />
+  </form>
 </section>
 
+<!-- Modal de inspeção da tarefa -->
+{#if inspecionando}
+  <div
+    class="modal-backdrop"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) inspecionando = null;
+    }}
+  >
+    <div
+      class="modal-dialog modal-largo"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="titulo-inspecionar-tarefa"
+    >
+      <div class="modal-topo">
+        <h3 id="titulo-inspecionar-tarefa">{inspecionando.nome}</h3>
+        <button
+          type="button"
+          class="btn-fechar"
+          aria-label="Fechar"
+          onclick={() => (inspecionando = null)}
+        >
+          ✕
+        </button>
+      </div>
+
+      <div class="inspecao-meta">
+        <span
+          class="dl-badge"
+          data-tone={inspecionando.tipo === "arquivo_submissao"
+            ? "info"
+            : undefined}
+        >
+          {inspecionando.tipo === "arquivo_submissao"
+            ? "Submissão de arquivo"
+            : "Programação"}
+        </span>
+        {#if inspecionando.created_at}
+          <span class="meta">Criada em {soData(inspecionando.created_at)}</span>
+        {/if}
+      </div>
+
+      <div class="enunciado-bloco">
+        <span class="enunciado-rotulo">Enunciado</span>
+        {#if inspecionando.enunciado && inspecionando.enunciado.trim()}
+          <p class="enunciado-texto">{inspecionando.enunciado}</p>
+        {:else}
+          <p class="enunciado-vazio">Sem enunciado cadastrado.</p>
+        {/if}
+      </div>
+
+      {#if inspecionando.tipo === "arquivo_submissao" && inspecionando.config_arquivo}
+        <div class="inspecao-extra">
+          <span class="enunciado-rotulo">Restrições do arquivo</span>
+          <p class="dica">
+            Extensões:
+            <strong>
+              {inspecionando.config_arquivo.extensoes_permitidas.join(", ")}
+            </strong>
+            · Tamanho máximo:
+            <strong>{formatarMb(inspecionando.config_arquivo.max_bytes)}</strong>
+          </p>
+        </div>
+      {:else if inspecionando.tempo_cpu_ms || inspecionando.tempo_total_ms || inspecionando.memoria_mb}
+        <div class="inspecao-extra">
+          <span class="enunciado-rotulo">Limites de execução</span>
+          <p class="dica">
+            {#if inspecionando.tempo_cpu_ms}
+              CPU: <strong>{inspecionando.tempo_cpu_ms} ms</strong>
+            {/if}
+            {#if inspecionando.tempo_total_ms}
+              {inspecionando.tempo_cpu_ms ? " · " : ""}Total:
+              <strong>{inspecionando.tempo_total_ms} ms</strong>
+            {/if}
+            {#if inspecionando.memoria_mb}
+              {inspecionando.tempo_cpu_ms || inspecionando.tempo_total_ms
+                ? " · "
+                : ""}Memória: <strong>{inspecionando.memoria_mb} MB</strong>
+            {/if}
+          </p>
+        </div>
+      {/if}
+
+      <div class="modal-acoes">
+        <button
+          type="button"
+          class="btn-secundario"
+          onclick={() => (inspecionando = null)}
+        >
+          Fechar
+        </button>
+        <a class="nova" href={`/professor/tarefas/${inspecionando.id}`}>
+          Ver detalhes →
+        </a>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Modal de exclusão -->
+{#if excluindo}
+  <div
+    class="modal-backdrop"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) excluindo = null;
+    }}
+  >
+    <div
+      class="modal-dialog modal-compacto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="titulo-excluir-tarefa"
+    >
+      <div class="modal-topo">
+        <h3 id="titulo-excluir-tarefa">Excluir tarefa</h3>
+        <button
+          type="button"
+          class="btn-fechar"
+          aria-label="Fechar"
+          onclick={() => (excluindo = null)}
+        >
+          ✕
+        </button>
+      </div>
+      <form method="POST" action="?/excluir" class="form-modal">
+        <input type="hidden" name="id" value={excluindo.id} />
+        <p class="dica">
+          Excluir definitivamente <strong>{excluindo.nome}</strong>?
+        </p>
+        <div class="modal-acoes">
+          <button
+            type="button"
+            class="btn-secundario"
+            onclick={() => (excluindo = null)}
+          >
+            Cancelar
+          </button>
+          <button type="submit" class="peq vermelho">Excluir</button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
+
+<!-- Modal de criação de tarefa -->
 {#if modalCriarAberto}
   <div
     class="modal-backdrop"
@@ -295,10 +404,22 @@
       if (e.target === e.currentTarget) fecharModalCriar();
     }}
   >
-    <div class="modal-dialog modal-largo" role="dialog" aria-modal="true" aria-labelledby="titulo-modal-criar-tarefa">
+    <div
+      class="modal-dialog modal-largo"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="titulo-modal-criar-tarefa"
+    >
       <div class="modal-topo">
         <h3 id="titulo-modal-criar-tarefa">Nova tarefa</h3>
-        <button type="button" class="btn-fechar" aria-label="Fechar" onclick={fecharModalCriar}>×</button>
+        <button
+          type="button"
+          class="btn-fechar"
+          aria-label="Fechar"
+          onclick={fecharModalCriar}
+        >
+          ✕
+        </button>
       </div>
 
       {#if form?.acao === "criar" && form?.erro}
@@ -309,7 +430,12 @@
         <div class="linha-dupla">
           <label class="col-maior">
             <span>Nome</span>
-            <input name="nome" required maxlength="128" placeholder="Sequência de Fibonacci" />
+            <input
+              name="nome"
+              required
+              maxlength="128"
+              placeholder="Sequência de Fibonacci"
+            />
           </label>
 
           <label class="col-menor">
@@ -431,7 +557,11 @@
                 <span class="rotulo-secao">Testes Automáticos</span>
                 <span class="contador-testes">{testes.length}</span>
               </div>
-              <button type="button" class="btn-add-teste" onclick={abrirModalNovoTeste}>
+              <button
+                type="button"
+                class="btn-add-teste"
+                onclick={abrirModalNovoTeste}
+              >
                 + Adicionar teste
               </button>
             </div>
@@ -508,16 +638,21 @@
         {/if}
 
         <div class="modal-acoes">
-          <button type="button" class="btn-secundario" onclick={fecharModalCriar}>
+          <button
+            type="button"
+            class="btn-secundario"
+            onclick={fecharModalCriar}
+          >
             Cancelar
           </button>
-          <button type="submit" class="btn-primario">Criar tarefa</button>
+          <button type="submit" class="nova">Criar tarefa</button>
         </div>
       </form>
     </div>
   </div>
 {/if}
 
+<!-- Modal de teste -->
 {#if modalTesteAberto}
   <div
     class="modal-backdrop camada-superior"
@@ -526,12 +661,26 @@
       if (e.target === e.currentTarget) fecharModalTeste();
     }}
   >
-    <div class="modal-dialog modal-compacto" role="dialog" aria-modal="true" aria-labelledby="titulo-modal-teste">
+    <div
+      class="modal-dialog modal-compacto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="titulo-modal-teste"
+    >
       <div class="modal-topo">
         <h3 id="titulo-modal-teste">
-          {indiceTesteEditando === null ? "Adicionar teste" : `Editar teste #${indiceTesteEditando + 1}`}
+          {indiceTesteEditando === null
+            ? "Adicionar teste"
+            : `Editar teste #${indiceTesteEditando + 1}`}
         </h3>
-        <button type="button" class="btn-fechar" aria-label="Fechar" onclick={fecharModalTeste}>×</button>
+        <button
+          type="button"
+          class="btn-fechar"
+          aria-label="Fechar"
+          onclick={fecharModalTeste}
+        >
+          ✕
+        </button>
       </div>
 
       <div class="form-modal">
@@ -561,10 +710,14 @@
         </label>
 
         <div class="modal-acoes">
-          <button type="button" class="btn-secundario" onclick={fecharModalTeste}>
+          <button
+            type="button"
+            class="btn-secundario"
+            onclick={fecharModalTeste}
+          >
             Cancelar
           </button>
-          <button type="button" class="btn-primario" onclick={salvarModalTeste}>
+          <button type="button" class="nova" onclick={salvarModalTeste}>
             {indiceTesteEditando === null ? "Adicionar" : "Salvar teste"}
           </button>
         </div>
@@ -578,206 +731,6 @@
     display: flex;
     flex-direction: column;
     gap: 0.9rem;
-  }
-  .cabeca {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  .cabeca h2 {
-    margin: 0;
-  }
-  button.nova {
-    border: none;
-    cursor: pointer;
-    font: inherit;
-  }
-
-  .item-tarefa {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    padding: 0;
-    transition: background-color 0.15s;
-  }
-  .item-tarefa.expandido {
-    background: var(--seno-white);
-  }
-
-  .card-topo {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.85rem 1.1rem;
-    width: 100%;
-    box-sizing: border-box;
-    cursor: pointer;
-    user-select: none;
-    outline: none;
-    transition: background-color 0.12s;
-  }
-  .card-topo:focus-visible {
-    outline: 2px solid var(--seno-blue-600);
-    outline-offset: -2px;
-  }
-  .item-tarefa:not(.expandido) .card-topo:hover {
-    background: var(--seno-gray-50);
-  }
-
-  .identidade {
-    display: flex;
-    align-items: center;
-    gap: 0.55rem;
-    flex: 1;
-    min-width: 0;
-  }
-  .chevron {
-    color: var(--seno-gray-500);
-    transition: transform 0.2s ease, color 0.15s;
-    flex-shrink: 0;
-  }
-  .chevron.rotacionado {
-    transform: rotate(90deg);
-    color: var(--seno-blue-600);
-  }
-  .nome {
-    color: var(--seno-blue-900);
-    font-weight: 600;
-    font-size: 0.95rem;
-    line-height: 1.35;
-    word-break: break-word;
-  }
-  .badge-tipo {
-    font-size: 0.74rem;
-    font-weight: 600;
-    padding: 0.15rem 0.55rem;
-    border-radius: var(--raio-pill);
-    flex-shrink: 0;
-  }
-  .badge-tipo.prog {
-    background: var(--seno-blue-50);
-    color: var(--seno-blue-700);
-    border: 1px solid var(--seno-blue-100);
-  }
-  .badge-tipo.arquivo {
-    background: #faf5ff;
-    color: #7e22ce;
-    border: 1px solid #f3e8ff;
-  }
-
-  .acoes {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    flex-shrink: 0;
-  }
-  .acoes form {
-    display: contents;
-  }
-
-  .btn-icone {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border-radius: var(--raio-md);
-    border: 1px solid var(--seno-line);
-    background: var(--seno-white);
-    color: var(--seno-gray-600);
-    cursor: pointer;
-    transition: all 0.15s ease;
-  }
-  .btn-icone:hover {
-    background: var(--seno-gray-100);
-    color: var(--seno-gray-900);
-    border-color: var(--seno-gray-300);
-  }
-  .btn-icone.vermelho {
-    color: var(--seno-gray-600);
-  }
-  .btn-icone.vermelho:hover {
-    background: #fef2f2;
-    color: var(--seno-red);
-    border-color: #fecaca;
-  }
-
-  .confirma {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    color: var(--seno-red);
-    font-size: 0.82rem;
-    background: #fef2f2;
-    padding: 0.2rem 0.5rem;
-    border-radius: var(--raio-md);
-    border: 1px solid #fecaca;
-  }
-
-  .card-detalhes {
-    display: flex;
-    flex-direction: column;
-    gap: 0.85rem;
-    padding: 0.85rem 1.1rem 1.1rem 1.1rem;
-    border-top: 1px dashed var(--seno-line);
-    cursor: default;
-    user-select: text;
-    background: var(--seno-gray-50);
-  }
-
-  .enunciado-bloco {
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-  }
-  .enunciado-rotulo {
-    font-size: 0.75rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--seno-gray-500);
-  }
-  .enunciado-texto {
-    margin: 0;
-    font-size: 0.9rem;
-    color: var(--seno-gray-800);
-    white-space: pre-wrap;
-    line-height: 1.55;
-    background: var(--seno-white);
-    border: 1px solid var(--seno-line);
-    border-radius: var(--raio-md);
-    padding: 0.75rem 0.95rem;
-  }
-  .enunciado-vazio {
-    margin: 0;
-    font-size: 0.88rem;
-    color: var(--seno-gray-500);
-    font-style: italic;
-  }
-
-  .rodape-detalhes {
-    display: flex;
-    justify-content: flex-end;
-  }
-  .btn-detalhes {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    padding: 0.45rem 0.95rem;
-    background: var(--seno-blue-600);
-    color: var(--seno-white);
-    border-radius: var(--raio-md);
-    font-size: 0.86rem;
-    font-weight: 500;
-    text-decoration: none;
-    transition: background-color 0.15s ease;
-  }
-  .btn-detalhes:hover {
-    background: var(--seno-blue-700);
-    color: var(--seno-white);
-    text-decoration: none;
   }
 
   /* Modais */
@@ -818,6 +771,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 0.75rem;
   }
   .modal-topo h3 {
     margin: 0;
@@ -827,7 +781,7 @@
   .btn-fechar {
     background: none;
     border: none;
-    font-size: 1.4rem;
+    font-size: 1rem;
     line-height: 1;
     color: var(--seno-gray-500);
     cursor: pointer;
@@ -836,8 +790,50 @@
   }
   .btn-fechar:hover {
     background: var(--seno-gray-100);
-    color: var(--seno-gray-800);
+    color: var(--seno-gray-900);
   }
+
+  /* Inspeção */
+  .inspecao-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+  }
+  .enunciado-bloco,
+  .inspecao-extra {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+  .enunciado-rotulo {
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--seno-gray-500);
+  }
+  .enunciado-texto {
+    margin: 0;
+    font-size: 0.92rem;
+    color: var(--seno-gray-900);
+    white-space: pre-wrap;
+    line-height: 1.55;
+    background: var(--seno-gray-50);
+    border: 1px solid var(--seno-line);
+    border-radius: var(--raio-md);
+    padding: 0.75rem 0.95rem;
+    max-height: 20rem;
+    overflow-y: auto;
+  }
+  .enunciado-vazio {
+    margin: 0;
+    font-size: 0.88rem;
+    color: var(--seno-gray-500);
+    font-style: italic;
+  }
+
+  /* Formulário modal */
   .form-modal {
     display: flex;
     flex-direction: column;
@@ -893,7 +889,7 @@
   .dica-arquivo {
     margin: 0;
     font-size: 0.79rem;
-    color: var(--seno-gray-600);
+    color: var(--seno-gray-500);
   }
 
   /* Opções avançadas */
@@ -953,14 +949,13 @@
   .rotulo-secao {
     font-size: 0.84rem;
     font-weight: 600;
-    color: var(--seno-gray-800);
+    color: var(--seno-gray-900);
   }
   .contador-testes {
     font-size: 0.74rem;
     font-weight: 700;
-    background: var(--seno-blue-50);
+    background: var(--seno-blue-100);
     color: var(--seno-blue-700);
-    border: 1px solid var(--seno-blue-100);
     padding: 0.05rem 0.45rem;
     border-radius: var(--raio-pill);
   }
@@ -1009,7 +1004,7 @@
     border-radius: var(--raio-sm);
     border: 1px solid var(--seno-gray-300);
     background: var(--seno-white);
-    color: var(--seno-gray-800);
+    color: var(--seno-gray-900);
     font-weight: 700;
     font-size: 0.88rem;
     cursor: pointer;
@@ -1017,7 +1012,6 @@
   }
   .btn-seta:hover:not(:disabled) {
     background: var(--seno-gray-100);
-    border-color: var(--seno-gray-400);
   }
   .btn-seta:disabled {
     opacity: 0.4;
@@ -1059,10 +1053,10 @@
   }
   .btn-acao-teste.vermelho {
     color: var(--seno-red);
-    border-color: #fecaca;
+    border-color: var(--seno-red-200);
   }
   .btn-acao-teste.vermelho:hover {
-    background: #fef2f2;
+    background: var(--seno-red-50);
   }
   .grade-io-compacta {
     display: grid;
@@ -1089,7 +1083,7 @@
     border-radius: var(--raio-sm);
     font-family: monospace;
     font-size: 0.8rem;
-    color: var(--seno-gray-800);
+    color: var(--seno-gray-900);
     white-space: pre-wrap;
     word-break: break-word;
     max-height: 4.8rem;
@@ -1112,33 +1106,30 @@
   .modal-acoes {
     display: flex;
     justify-content: flex-end;
+    align-items: center;
     gap: 0.55rem;
     margin-top: 0.2rem;
   }
   .btn-secundario {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     background: var(--seno-white);
     border: 1px solid var(--seno-gray-300);
     color: var(--seno-gray-700);
     border-radius: var(--raio-md);
-    padding: 0.5rem 0.95rem;
-    font-size: 0.86rem;
+    padding: 0.45rem 0.9rem;
+    font-family: inherit;
+    font-size: 0.9rem;
     font-weight: 500;
+    line-height: 1.4;
     cursor: pointer;
+    transition:
+      background-color 0.12s,
+      border-color 0.12s;
   }
   .btn-secundario:hover {
     background: var(--seno-gray-50);
-  }
-  .btn-primario {
-    background: var(--seno-blue-600);
-    border: none;
-    color: var(--seno-white);
-    border-radius: var(--raio-md);
-    padding: 0.5rem 1.05rem;
-    font-size: 0.86rem;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .btn-primario:hover {
-    background: var(--seno-blue-700);
+    border-color: var(--seno-gray-500);
   }
 </style>
