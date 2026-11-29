@@ -1,13 +1,11 @@
-// Tela da atividade do aluno: inspeção antes de iniciar e visualização
-// completa das próprias respostas e notas quando entregue e publicada.
+// Tela da atividade do aluno: visão geral antes de iniciar (sem vazar
+// enunciados), acompanhamento em andamento e resumo da entrega/correção publicada.
 import {
   listarMinhasAtribuicoes,
   mensagemDaApi,
   minhaCorrecao,
-  minhaSubmissao,
   type AtribuicaoDoAluno,
   type Resultado,
-  type SubmissaoAluno,
   type VisaoCorrecaoAluno,
 } from "#lib/server/ensino";
 import { redirect } from "@sveltejs/kit";
@@ -25,6 +23,7 @@ export const load: PageServerLoad = async ({
   const token = tokenDaSessao(cookies);
   const id = Number(params.id);
   if (!Number.isInteger(id) || id < 1) redirect(303, "/aluno/atividades");
+
   const erroParam = url.searchParams.get("erro");
   const avisoMonitor =
     erroParam === "monitor_indisponivel"
@@ -32,6 +31,7 @@ export const load: PageServerLoad = async ({
       : erroParam === "api_indisponivel"
         ? "Não foi possível comunicar com o servidor no momento. Tente novamente em instantes."
         : null;
+
   let r: Resultado;
   try {
     r = await listarMinhasAtribuicoes(request, token);
@@ -39,36 +39,31 @@ export const load: PageServerLoad = async ({
     return {
       a: null as AtribuicaoDoAluno | null,
       visao: null as VisaoCorrecaoAluno | null,
-      entrega: null as SubmissaoAluno | null,
       aviso: avisoMonitor,
       erro: "Sem comunicação com a API.",
     };
   }
   if (r.status === 401 || r.status === 403) redirect(303, "/");
+
   const lista =
     (r.body as { atribuicoes?: AtribuicaoDoAluno[] } | null)?.atribuicoes ?? [];
   const a = lista.find((x) => x.id === id) ?? null;
   if (!a) redirect(303, "/aluno/atividades");
 
   let visao: VisaoCorrecaoAluno | null = null;
-  let entrega: SubmissaoAluno | null = null;
   if (a.submissao_id) {
     try {
-      const [rc, rs] = await Promise.all([
-        minhaCorrecao(request, token, a.submissao_id),
-        minhaSubmissao(request, token, a.submissao_id),
-      ]);
+      const rc = await minhaCorrecao(request, token, a.submissao_id);
+      if (rc.status === 401) redirect(303, "/");
       if (rc.ok) visao = rc.body as VisaoCorrecaoAluno;
-      if (rs.ok) entrega = rs.body as SubmissaoAluno;
     } catch {
-      // Mantém os metadados da atribuição caso falhe o detalhe da submissão.
+      // Mantém os metadados da atribuição caso falhe o detalhe da correção.
     }
   }
 
   return {
     a,
     visao,
-    entrega,
     aviso: avisoMonitor,
     erro: r.ok ? null : mensagemDaApi(r.body),
   };
