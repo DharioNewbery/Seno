@@ -1415,5 +1415,122 @@ export async function obterAdminMetricas(
   return chamar(request, token, `/v1/admin/metricas`, { method: "GET" });
 }
 
+// ------------------ Dashboard em tempo real da atividade ----------------
+
+export interface DashboardAlunoItem {
+  aluno_id: number;
+  nome: string;
+  email: string;
+  estado: "pendente" | "aberta" | "entregue";
+  iniciada_em?: string | null;
+  revisao?: number;
+  tarefas_respondidas: number;
+  total_tarefas: number;
+  ultimo_autosave_em?: string | null;
+  prazo_efetivo?: string | null;
+  entregue_em?: string | null;
+  atrasada?: boolean;
+  submissao_id?: number | null;
+  correcao_status?: string;
+  nota_auto?: number | null;
+  nota_final?: number | null;
+  publicada?: boolean;
+  do_monitor?: boolean;
+}
+
+export interface DashboardAtividade {
+  atribuicao: {
+    id: number;
+    turma_id: number;
+    turma_titulo: string;
+    materia_codigo: string;
+    materia_nome: string;
+    atividade_id: number;
+    atividade_nome: string;
+    inicio?: string | null;
+    prazo?: string | null;
+    duracao_seg?: number | null;
+    pode_atrasado: boolean;
+    total_tarefas: number;
+    pontuacao_maxima: number;
+    monitor_ativo: boolean;
+  };
+  resumo: {
+    total_alunos: number;
+    nao_iniciaram: number;
+    em_andamento: number;
+    entregues: number;
+    atrasadas: number;
+    corrigidas: number;
+  };
+  alunos: DashboardAlunoItem[];
+  fila: {
+    origem: "monitor" | "api";
+    agendados: number;
+    executando: number;
+    falhou_5m: number;
+    idade_mais_antigo_seg: number;
+    correcoes_pendentes: number;
+    correcoes_executando: number;
+    ultima_execucao_em?: string | null;
+  };
+  saude: {
+    monitor_status: "ok" | "indisponivel" | "desligado";
+    monitor_latencia_ms?: number;
+    monitor_erro?: string;
+    judge0_status: "ok" | "alerta" | "desligado";
+    judge0_detalhe: string;
+    atualizado_em: string;
+  };
+}
+
+export interface TentativaAlunoMonitor {
+  monitor_id?: string;
+  atribuicao_api_id: number;
+  aluno_api_id: number;
+  aberta_em: string;
+  fim_real?: string;
+  revisao: number;
+  respostas: Record<string, string>;
+  arquivos?: Record<string, ArquivoSubmissaoMeta>;
+  atividade: {
+    nome: string;
+    tarefas: {
+      ordem: number;
+      tarefa_api_id?: number;
+      nome: string;
+      enunciado: string;
+      tipo?: TipoTarefa;
+      config_arquivo?: ConfigTarefaArquivo | null;
+      linguagem: string;
+      valor_pts: number;
+    }[];
+  };
+}
+
+export async function obterDashboardAtividade(
+  request: Request,
+  token: string,
+  atribuicaoID: number,
+): Promise<Resultado> {
+  return chamar(request, token, `/v1/atribuicoes/${atribuicaoID}/dashboard`, {
+    method: "GET",
+  });
+}
+
+export async function obterTentativaAlunoMonitor(
+  request: Request,
+  token: string,
+  atribuicaoID: number,
+  alunoID: number,
+): Promise<Resultado> {
+  return chamar(
+    request,
+    token,
+    `/v1/atribuicoes/${atribuicaoID}/monitor/alunos/${alunoID}/tentativa`,
+    { method: "GET" },
+  );
+}
+
 /** Guarda de tipos reexportada para o portal professor. */
 export type { Usuario };
