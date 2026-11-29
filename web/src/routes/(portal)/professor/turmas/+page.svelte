@@ -1,47 +1,36 @@
 <script lang="ts">
-  // Turmas do professor: filtro por período (padrão: mais recente; sem opção
-  // "todos os períodos") e matéria (padrão: todas). Exibe apenas ativas por
-  // padrão, com botão de texto sutil para mostrar/ocultar encerradas. Criação
-  // de turma via modal na própria tela.
-  import { page } from "$app/state";
-  import { SvelteURLSearchParams } from "svelte/reactivity";
+  // Turmas do professor: listagem via ListaDados com busca, filtros por situação
+  // (Ativas / Todas / Encerradas), seleção de período e matéria, e modal de criação.
+  import type { ComponentProps } from "svelte";
+  import { goto } from "$app/navigation";
+  import ListaDados from "#lib/components/ListaDados.svelte";
+  import type { Turma } from "#lib/server/ensino";
   import {
     formatarQuantidadeAlunos,
     tituloCardTurma,
   } from "#lib/turmas-professor";
   import type { PageProps } from "./$types";
 
+  type ListaTurmasProps = ComponentProps<typeof ListaDados<Turma>>;
+
   let { data, form }: PageProps = $props();
 
   const turmasAtivas = $derived(data.turmas);
   const turmasEncerradas = $derived(data.turmasEncerradas);
-  const totalEncerradas = $derived(data.totalEncerradas);
+  const todasTurmas = $derived([...turmasAtivas, ...turmasEncerradas]);
   const materias = $derived(data.materias);
   const periodos = $derived(data.periodos);
   const filtroMateria = $derived(data.filtroMateria);
   const filtroPeriodo = $derived(data.filtroPeriodo);
   const semPeriodos = $derived(data.semPeriodos);
-  const pagina = $derived(data.pagina);
-  const por = $derived(data.por);
 
-  let exibirEncerradas = $state(false);
   let modalCriarAberto = $state(false);
-
-  $effect(() => {
-    exibirEncerradas = Boolean(data.mostrarEncerradas);
-  });
 
   $effect(() => {
     if (form?.erro) {
       modalCriarAberto = true;
     }
   });
-
-  const turmasVisiveis = $derived(
-    exibirEncerradas
-      ? [...turmasAtivas, ...turmasEncerradas]
-      : turmasAtivas,
-  );
 
   function abrirModalCriar() {
     if (semPeriodos) return;
@@ -52,19 +41,58 @@
     modalCriarAberto = false;
   }
 
-  function alternarEncerradas() {
-    exibirEncerradas = !exibirEncerradas;
-  }
+  const colunas: ListaTurmasProps["columns"] = [
+    {
+      key: "turma",
+      label: "Turma",
+      sortable: true,
+      primary: true,
+      value: (t) => tituloCardTurma(t),
+      sub: (t) => `${t.materia.codigo} — ${t.materia.nome}`,
+    },
+    {
+      key: "periodo",
+      label: "Período",
+      sortable: true,
+      value: (t) => `${t.trimestre}T/${t.ano}`,
+    },
+    {
+      key: "alunos",
+      label: "Alunos",
+      sortable: true,
+      custom: true,
+      value: (t) => t.total_alunos ?? 0,
+    },
+    {
+      key: "situacao",
+      label: "Situação",
+      sortable: true,
+      custom: true,
+      value: (t) => (t.encerrado_em ? "Encerrada" : "Ativa"),
+    },
+  ];
 
-  function paginadora(delta: number): string {
-    const qs = new SvelteURLSearchParams(page.url.searchParams.toString());
-    if (filtroPeriodo) qs.set("periodo_id", String(filtroPeriodo));
-    if (filtroMateria) qs.set("materia_id", String(filtroMateria));
-    if (exibirEncerradas) qs.set("encerradas", "1");
-    else qs.delete("encerradas");
-    qs.set("pagina", String(pagina + delta));
-    return `?${qs.toString()}`;
-  }
+  const filtros: ListaTurmasProps["filters"] = [
+    {
+      id: "ativas",
+      label: "Ativas",
+      predicate: (t) => !t.encerrado_em,
+    },
+    { id: "todas", label: "Todas" },
+    {
+      id: "encerradas",
+      label: "Encerradas",
+      predicate: (t) => Boolean(t.encerrado_em),
+    },
+  ];
+
+  const acoes: ListaTurmasProps["actions"] = [
+    {
+      id: "open",
+      label: "Abrir",
+      onselect: (t) => goto(`/professor/turmas/${t.id}`),
+    },
+  ];
 </script>
 
 <svelte:window
@@ -78,33 +106,44 @@
     <p class="aviso erro" role="alert">{data.erro}</p>
   {/if}
 
-  <div class="cabecalho">
-    <h2>Turmas <span class="total">({turmasVisiveis.length})</span></h2>
-    <button
-      type="button"
-      class="nova btn-criar-turma"
-      onclick={abrirModalCriar}
-      disabled={semPeriodos}
-      title={semPeriodos
-        ? "Cadastre um período letivo antes de criar uma turma"
-        : "Criar nova turma"}
-    >
-      Criar turma +
-    </button>
-  </div>
-
   {#if semPeriodos}
     <p class="aviso" role="status">
       Nenhum período letivo cadastrado pelo administrador. Assim que um período
       for cadastrado, suas turmas aparecerão aqui.
     </p>
   {:else}
-    <div class="controles-listagem">
-      <form method="GET" class="filtros" aria-label="Filtrar turmas">
-        <label class="campo-filtro">
-          <span class="rotulo-filtro">Período</span>
+    <ListaDados
+      title="Turmas"
+      subtitle={`${todasTurmas.length} ${todasTurmas.length === 1 ? "turma" : "turmas"} no período`}
+      columns={colunas}
+      rows={todasTurmas}
+      rowKey={(t) => t.id}
+      filters={filtros}
+      actions={acoes}
+      searchPlaceholder="Buscar turma ou matéria..."
+      onrowclick={(t) => goto(`/professor/turmas/${t.id}`)}
+      emptyTitle="Nenhuma turma encontrada neste período"
+      emptyText="Crie sua primeira turma para organizar alunos e atribuir atividades."
+    >
+      {#snippet header()}
+        <button
+          type="button"
+          class="nova"
+          onclick={abrirModalCriar}
+          disabled={semPeriodos}
+          title={semPeriodos
+            ? "Cadastre um período letivo antes de criar uma turma"
+            : "Criar nova turma"}
+        >
+          Criar turma +
+        </button>
+      {/snippet}
+
+      {#snippet toolbar()}
+        <form method="GET" class="filtros" aria-label="Filtrar turmas">
           <select
             name="periodo_id"
+            aria-label="Período letivo"
             onchange={(e) => e.currentTarget.form?.requestSubmit()}
           >
             {#each periodos as p (p.id)}
@@ -113,12 +152,10 @@
               </option>
             {/each}
           </select>
-        </label>
 
-        <label class="campo-filtro">
-          <span class="rotulo-filtro">Matéria</span>
           <select
             name="materia_id"
+            aria-label="Matéria"
             onchange={(e) => e.currentTarget.form?.requestSubmit()}
           >
             <option value="" selected={!filtroMateria}>Todas as matérias</option>
@@ -128,71 +165,22 @@
               </option>
             {/each}
           </select>
-        </label>
+        </form>
+      {/snippet}
 
-        {#if exibirEncerradas}
-          <input type="hidden" name="encerradas" value="1" />
+      {#snippet cell(row, col)}
+        {#if col.key === "alunos"}
+          <span>{formatarQuantidadeAlunos(row.total_alunos)}</span>
+        {:else if col.key === "situacao"}
+          <span
+            class="dl-badge"
+            data-tone={row.encerrado_em ? undefined : "success"}
+          >
+            {row.encerrado_em ? "Encerrada" : "Ativa"}
+          </span>
         {/if}
-      </form>
-
-      <button
-        type="button"
-        class="btn-encerradas"
-        onclick={alternarEncerradas}
-        aria-pressed={exibirEncerradas}
-      >
-        {#if exibirEncerradas}
-          Ocultar encerradas ({totalEncerradas})
-        {:else if totalEncerradas > 0}
-          Mostrar encerradas ({totalEncerradas})
-        {:else}
-          Mostrar encerradas
-        {/if}
-      </button>
-    </div>
-
-    <ul class="lista">
-      {#each turmasVisiveis as t (t.id)}
-        {@const encerrada = Boolean(t.encerrado_em)}
-        <li class="item-turma" class:encerrada>
-          <a class="link-turma" href={`/professor/turmas/${t.id}`}>
-            <div class="identidade">
-              <strong class="titulo-turma">{tituloCardTurma(t)}</strong>
-              <span class="detalhes-turma">
-                {t.materia.codigo} — {t.materia.nome} · {t.trimestre}T/{t.ano} ·
-                {formatarQuantidadeAlunos(t.total_alunos)}
-              </span>
-            </div>
-            {#if encerrada}
-              <div class="acao-area">
-                <span class="estado encerrada">Encerrada</span>
-              </div>
-            {/if}
-          </a>
-        </li>
-      {:else}
-        <li class="vazio">
-          {#if exibirEncerradas}
-            Nenhuma turma encontrada neste período.
-          {:else if totalEncerradas > 0}
-            Nenhuma turma ativa neste período ({totalEncerradas}
-            {totalEncerradas === 1 ? "encerrada oculta" : "encerradas ocultas"}).
-          {:else}
-            Nenhuma turma ativa neste período.
-          {/if}
-        </li>
-      {/each}
-    </ul>
-
-    {#if data.total > por || pagina > 1}
-      <div class="paginacao">
-        <a href={paginadora(-1)} class:desab={pagina <= 1}>← Anterior</a>
-        <span>Página {pagina}</span>
-        <a href={paginadora(1)} class:desab={pagina * por >= data.total}>
-          Próxima →
-        </a>
-      </div>
-    {/if}
+      {/snippet}
+    </ListaDados>
   {/if}
 </section>
 
@@ -205,19 +193,16 @@
     }}
   >
     <div
-      class="modal-janela"
+      class="modal-card"
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-criar-turma-titulo"
     >
-      <div class="modal-cabecalho">
-        <div>
-          <h3 id="modal-criar-turma-titulo">Criar turma</h3>
-          <p class="dica">Você será o professor dono da turma.</p>
-        </div>
+      <div class="modal-cabeca">
+        <h3 id="modal-criar-turma-titulo">Criar turma</h3>
         <button
           type="button"
-          class="btn-fechar-modal"
+          class="btn-fechar"
           onclick={fecharModalCriar}
           aria-label="Fechar janela"
         >
@@ -230,7 +215,7 @@
           <p class="aviso erro" role="alert">{form.erro}</p>
         {/if}
 
-        <label>
+        <label class="campo-modal">
           <span>Matéria</span>
           <select name="materia_id" required>
             <option
@@ -251,7 +236,7 @@
           </select>
         </label>
 
-        <label>
+        <label class="campo-modal">
           <span>Período letivo</span>
           <select name="periodo_id" required>
             {#each periodos as p (p.id)}
@@ -265,7 +250,7 @@
           </select>
         </label>
 
-        <label>
+        <label class="campo-modal">
           <span>Título (opcional)</span>
           <input
             name="titulo"
@@ -274,7 +259,7 @@
           />
         </label>
 
-        <div class="modal-rodape">
+        <div class="modal-acoes">
           <button
             type="button"
             class="btn-cancelar"
@@ -284,7 +269,7 @@
           </button>
           <button
             type="submit"
-            class="btn-confirmar"
+            class="nova"
             disabled={materias.length === 0 || periodos.length === 0}
           >
             Criar turma
@@ -299,262 +284,112 @@
   .turmas {
     display: flex;
     flex-direction: column;
-    gap: 1rem;
-  }
-
-  .cabecalho {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-  }
-
-  .cabecalho h2 {
-    margin: 0;
-  }
-
-  .btn-criar-turma {
-    border: none;
-    cursor: pointer;
-    font-family: inherit;
-  }
-
-  .btn-criar-turma:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-  }
-
-  .controles-listagem {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 0.75rem 1rem;
-    flex-wrap: wrap;
+    gap: 0.9rem;
   }
 
   .filtros {
     display: flex;
-    align-items: flex-end;
-    gap: 0.75rem;
+    align-items: center;
+    gap: 0.5rem;
     flex-wrap: wrap;
   }
 
-  .campo-filtro {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
+  .filtros select {
+    min-height: 36px;
+    padding: 0.35rem 0.65rem;
+    font-size: 0.85rem;
   }
 
-  .rotulo-filtro {
-    font-size: 0.78rem;
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    z-index: 60;
+  }
+
+  .modal-card {
+    width: 100%;
+    max-width: 28rem;
+    background: var(--seno-white);
+    border: 1px solid var(--seno-gray-200);
+    border-radius: var(--raio-lg);
+    padding: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    box-shadow: 0 18px 40px rgba(15, 23, 42, 0.2);
+  }
+
+  .modal-cabeca {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+
+  .modal-cabeca h3 {
+    margin: 0;
+  }
+
+  .btn-fechar {
+    background: transparent;
+    border: none;
+    color: var(--seno-gray-500);
+    font-size: 1rem;
+    cursor: pointer;
+    padding: 0.2rem 0.4rem;
+  }
+
+  .modal-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.8rem;
+  }
+
+  .campo-modal {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+  }
+
+  .campo-modal span {
+    font-size: 0.84rem;
     font-weight: 600;
     color: var(--seno-gray-700);
   }
 
-  .campo-filtro select {
-    min-width: 10rem;
-    font-size: 0.88rem;
-    padding: 0.45rem 0.65rem;
-  }
-
-  .btn-encerradas {
-    background: none;
-    border: none;
-    padding: 0.35rem 0.5rem;
-    font: inherit;
-    font-size: 0.83rem;
-    color: var(--seno-gray-500);
-    cursor: pointer;
-    border-radius: var(--raio-sm);
-    transition:
-      color 0.12s,
-      background-color 0.12s;
-  }
-
-  .btn-encerradas:hover {
-    color: var(--seno-blue-800);
-    background: var(--seno-gray-100);
-  }
-
-  .lista > li.item-turma {
-    padding: 0;
-  }
-
-  .link-turma {
+  .modal-acoes {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 0.5rem 1rem;
-    width: 100%;
-    padding: 0.9rem 1.15rem;
-    color: inherit;
-    text-decoration: none;
-    transition: background-color 0.12s;
-  }
-
-  .link-turma:hover {
-    color: inherit;
-  }
-
-  .link-turma:hover .titulo-turma {
-    color: var(--seno-blue-700);
-  }
-
-  .item-turma.encerrada {
-    background: var(--seno-gray-100);
-  }
-
-  .item-turma.encerrada:hover {
-    background: var(--seno-gray-200);
-  }
-
-  .item-turma.encerrada .titulo-turma {
-    color: var(--seno-gray-700);
-  }
-
-  .item-turma.encerrada .detalhes-turma {
-    color: var(--seno-gray-500);
-  }
-
-  .identidade {
-    display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
-  }
-
-  .titulo-turma {
-    color: var(--seno-blue-900);
-    font-size: 0.98rem;
-    transition: color 0.12s;
-  }
-
-  .detalhes-turma {
-    color: var(--seno-gray-500);
-    font-size: 0.84rem;
-  }
-
-  .acao-area {
-    display: flex;
+    justify-content: flex-end;
     align-items: center;
     gap: 0.5rem;
   }
 
-  /* Modal Criar Turma */
-  .modal-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgb(8 42 90 / 0.45);
-    backdrop-filter: blur(2px);
-    display: flex;
+  .btn-cancelar {
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    z-index: 1000;
-    padding: 1rem;
-  }
-
-  .modal-janela {
-    background: var(--seno-white);
-    border-radius: var(--raio-lg);
-    box-shadow: var(--sombra-flutuante);
-    width: 100%;
-    max-width: 28rem;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    border: 1px solid var(--seno-gray-200);
-  }
-
-  .modal-cabecalho {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 1rem;
-    padding: 1.1rem 1.35rem 0.9rem;
-    border-bottom: 1px solid var(--seno-gray-200);
-  }
-
-  .modal-cabecalho h3 {
-    margin: 0 0 0.15rem;
-    font-size: 1.15rem;
-    color: var(--seno-blue-900);
-  }
-
-  .btn-fechar-modal {
-    background: transparent;
-    border: none;
-    font-size: 1.05rem;
-    color: var(--seno-gray-500);
-    cursor: pointer;
-    padding: 0.2rem 0.45rem;
-    border-radius: var(--raio-sm);
-  }
-
-  .btn-fechar-modal:hover {
-    background: var(--seno-gray-100);
-    color: var(--seno-gray-900);
-  }
-
-  .modal-form {
-    padding: 1.2rem 1.35rem 1.35rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.95rem;
-  }
-
-  .modal-form label {
-    display: flex;
-    flex-direction: column;
-    gap: 0.28rem;
-  }
-
-  .modal-form label span {
-    font-size: 0.82rem;
-    font-weight: 600;
-    color: var(--seno-gray-700);
-  }
-
-  .modal-rodape {
-    display: flex;
-    justify-content: flex-end;
-    gap: 0.6rem;
-    margin-top: 0.35rem;
-  }
-
-  .btn-cancelar {
     background: var(--seno-white);
     color: var(--seno-gray-700);
     border: 1px solid var(--seno-gray-300);
     border-radius: var(--raio-md);
-    padding: 0.55rem 1rem;
-    font: inherit;
+    padding: 0.45rem 0.9rem;
+    font-family: inherit;
     font-size: 0.9rem;
     font-weight: 500;
+    line-height: 1.4;
     cursor: pointer;
+    transition:
+      background-color 0.12s,
+      border-color 0.12s;
   }
 
   .btn-cancelar:hover {
-    background: var(--seno-gray-100);
-  }
-
-  .btn-confirmar {
-    background: var(--seno-blue-600);
-    color: var(--seno-white);
-    border: none;
-    border-radius: var(--raio-md);
-    padding: 0.55rem 1.15rem;
-    font: inherit;
-    font-size: 0.9rem;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .btn-confirmar:hover:not(:disabled) {
-    background: var(--seno-blue-700);
-  }
-
-  .btn-confirmar:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
+    background: var(--seno-gray-50);
+    border-color: var(--seno-gray-500);
   }
 </style>
