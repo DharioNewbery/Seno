@@ -581,3 +581,101 @@ func parseIsoDur(s string) (time.Duration, bool) {
 	}
 	return total, true
 }
+
+// ObterDetalhesAdmin devolve o rascunho em andamento de um aluno (código e
+// metadados de arquivos, sem bytes brutos) para inspeção pelo professor via API.
+func (s *Service) ObterDetalhesAdmin(ctx context.Context, mid string, aluno int64) (*contract.TentativaMonitorDetalhes, error) {
+	var apiID *int64
+	var cargaJSON []byte
+	if err := s.pool.QueryRow(ctx, `SELECT api_id, carga FROM atividade WHERE monitor_id = $1`, mid).Scan(&apiID, &cargaJSON); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, errors.New("atividade não encontrada no Monitor")
+		}
+		return nil, err
+	}
+
+	var envelope struct {
+		APIID int64          `json:"api_id"`
+		Carga contract.Carga `json:"carga"`
+	}
+	_ = json.Unmarshal(cargaJSON, &envelope)
+	atribID := envelope.APIID
+	if atribID == 0 && apiID != nil {
+		atribID = *apiID
+	}
+
+	var (
+		abertaEm time.Time
+		fimReal  time.Time
+		revisao  int
+		dados    []byte
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT aberta_em, fim_real, revisao, dados
+		FROM tentativa
+		WHERE monitor_id = $1 AND aluno_api_id = $2`, mid, aluno).Scan(&abertaEm, &fimReal, &revisao, &dados)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrSemTentativa
+		}
+		return nil, err
+	}
+
+	respostas := map[string]string{}
+	if len(dados) > 0 {
+		var mapa map[string]any
+		if json.Unmarshal(dados, &mapa) == nil {
+			fonte := mapa
+			if sub, ok := mapa["respostas"].(map[string]any); ok {
+				fonte = sub
+			}
+			for k, v := range fonte {
+				if str, ok := v.(string); ok {
+					respostas[k] = str
+				}
+			}
+		}
+	}
+
+	arquivos := map[string]contract.ArquivoSubmetidoMonitor{}
+	for k, meta := range s.listarArquivosMeta(ctx, mid, aluno) {
+		arquivos[k] = contract.ArquivoSubmetidoMonitor{
+			TarefaOrdem:  meta.TarefaOrdem,
+			TarefaAPIID:  meta.TarefaAPIID,
+			NomeArquivo:  meta.NomeArquivo,
+			MimeType:     meta.MimeType,
+			TamanhoBytes: meta.TamanhoBytes,
+			Sha256:       meta.Sha256,
+			EnviadoEm:    meta.AtualizadoEm.UTC().Format(time.RFC3339),
+		}
+	}
+
+	tarefas := make([]contract.TarefaInfoMonitor, 0, len(envelope.Carga.Tarefas))
+	for _, t := range envelope.Carga.Tarefas {
+		tarefas = append(tarefas, contract.TarefaInfoMonitor{
+			Ordem:         t.Ordem,
+			TarefaAPIID:   t.TarefaAPIID,
+			Nome:          t.Nome,
+			Enunciado:     t.Enunciado,
+			Tipo:          contract.NormalizarTipoTarefa(t.Tipo),
+			ConfigArquivo: t.ConfigArquivo,
+			Linguagem:     t.Linguagem,
+			ValorPts:      t.ValorPts,
+		})
+	}
+
+	return &contract.TentativaMonitorDetalhes{
+		MonitorID:       mid,
+		AtribuicaoAPIID: atribID,
+		AlunoAPIID:      aluno,
+		AbertaEm:        abertaEm,
+		FimReal:         fimReal,
+		Revisao:         revisao,
+		Respostas:       respostas,
+		Arquivos:        arquivos,
+		Atividade: contract.AtividadeInfoMonitor{
+			Nome:    envelope.Carga.Atividade.Nome,
+			Tarefas: tarefas,
+		},
+	}, nil
+}
