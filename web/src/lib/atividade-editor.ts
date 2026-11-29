@@ -35,11 +35,7 @@ export function reordenarItens<T>(
   fromIndex: number,
   targetIndex: number,
 ): T[] {
-  if (
-    fromIndex < 0 ||
-    fromIndex >= itens.length ||
-    fromIndex === targetIndex
-  ) {
+  if (fromIndex < 0 || fromIndex >= itens.length || fromIndex === targetIndex) {
     return itens;
   }
   const item = itens[fromIndex];

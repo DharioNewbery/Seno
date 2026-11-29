@@ -82,7 +82,9 @@ export function resumirEstadoAtribuicaoAluno(
 /**
  * Formata uma duração em segundos para exibição amigável ("1 hora", "2 horas", "1h 30min", "45 min").
  */
-export function formatarDuracao(duracaoSeg: number | null | undefined): string | null {
+export function formatarDuracao(
+  duracaoSeg: number | null | undefined,
+): string | null {
   if (!duracaoSeg || duracaoSeg <= 0) return null;
   const totalMin = Math.round(duracaoSeg / 60);
   if (totalMin < 60) return `${totalMin} min`;

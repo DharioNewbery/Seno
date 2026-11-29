@@ -47,7 +47,9 @@ export const load: PageServerLoad = async ({ locals, cookies, request }) => {
       ? ((rAtividades.body as { total?: number } | null)?.total ??
         atividades.length)
       : 0;
-    const atividadesEmUso = atividades.filter((a) => Boolean(a.bloqueada)).length;
+    const atividadesEmUso = atividades.filter((a) =>
+      Boolean(a.bloqueada),
+    ).length;
 
     const totalTarefas = rTarefas.ok
       ? ((rTarefas.body as { total?: number; tarefas?: unknown[] } | null)

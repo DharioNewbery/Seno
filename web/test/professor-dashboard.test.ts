@@ -9,7 +9,12 @@ const prof = {
   last_name: "Silva",
 };
 
-function turma(id: number, ano: number, trimestre: number, alunos: number): Turma {
+function turma(
+  id: number,
+  ano: number,
+  trimestre: number,
+  alunos: number,
+): Turma {
   return {
     id,
     materia: { id: 1, codigo: "COMP01", nome: "Algoritmos" },

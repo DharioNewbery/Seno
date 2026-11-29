@@ -34,8 +34,12 @@ export function resumirDashboardProfessor(
       return Number.isFinite(ms) && ms >= agoraMs;
     })
     .sort((a, b) => {
-      const ma = a.prazo ? new Date(a.prazo).getTime() : Number.POSITIVE_INFINITY;
-      const mb = b.prazo ? new Date(b.prazo).getTime() : Number.POSITIVE_INFINITY;
+      const ma = a.prazo
+        ? new Date(a.prazo).getTime()
+        : Number.POSITIVE_INFINITY;
+      const mb = b.prazo
+        ? new Date(b.prazo).getTime()
+        : Number.POSITIVE_INFINITY;
       return ma - mb;
     })
     .slice(0, 6);
@@ -45,9 +49,7 @@ export function resumirDashboardProfessor(
       if (!a.prazo) return false;
       const ms = new Date(a.prazo).getTime();
       return (
-        Number.isFinite(ms) &&
-        ms < agoraMs &&
-        agoraMs - ms <= QUATORZE_DIAS_MS
+        Number.isFinite(ms) && ms < agoraMs && agoraMs - ms <= QUATORZE_DIAS_MS
       );
     })
     .sort((a, b) => {
