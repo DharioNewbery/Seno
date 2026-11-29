@@ -1,7 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
+  calcularPrazoEfetivo,
   calcularTotaisCorrecao,
   extrairCodigoRespostaAluno,
+  formatarDuracao,
   resumirEstadoAtribuicaoAluno,
 } from "#lib/correcao-aluno";
 import type { CorrecaoTarefa, SubmissaoAluno } from "#lib/server/ensino";
@@ -139,5 +141,29 @@ describe("Visualização de respostas e notas do aluno (correcao-aluno)", () => 
       rotulo: "Não começou",
       classe: "nao",
     });
+  });
+
+  it("formata durações em minutos, horas inteiras e horas com minutos", () => {
+    expect(formatarDuracao(null)).toBeNull();
+    expect(formatarDuracao(0)).toBeNull();
+    expect(formatarDuracao(2700)).toBe("45 min");
+    expect(formatarDuracao(3600)).toBe("1 hora");
+    expect(formatarDuracao(7200)).toBe("2 horas");
+    expect(formatarDuracao(5400)).toBe("1h 30min");
+  });
+
+  it("calcula prazo efetivo como min(iniciada_em + duracao_seg, prazo)", () => {
+    const inicio = "2026-11-29T10:00:00.000Z";
+    const prazoLongo = "2026-11-29T23:59:00.000Z";
+    const prazoCurto = "2026-11-29T10:30:00.000Z";
+
+    // Duração de 1h termina às 11:00, antes do prazo longo (23:59)
+    expect(calcularPrazoEfetivo(inicio, 3600, prazoLongo)).toBe(
+      "2026-11-29T11:00:00.000Z",
+    );
+    // Duração de 1h terminaria às 11:00, mas o prazo curto (10:30) vence antes
+    expect(calcularPrazoEfetivo(inicio, 3600, prazoCurto)).toBe(prazoCurto);
+    // Sem duração definida, retorna o prazo
+    expect(calcularPrazoEfetivo(inicio, null, prazoLongo)).toBe(prazoLongo);
   });
 });
