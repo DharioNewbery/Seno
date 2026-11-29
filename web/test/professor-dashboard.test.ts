@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { resumirDashboardProfessor } from "#lib/professor-dashboard";
+import {
+  atividadeEmAndamentoAgora,
+  resumirDashboardProfessor,
+} from "#lib/professor-dashboard";
 import type { Atribuicao, Turma } from "#lib/server/ensino";
 
 const prof = {
@@ -58,5 +61,40 @@ describe("Dashboard do professor (resumirDashboardProfessor)", () => {
     expect(res.proximasAtribuicoes.map((a) => a.id)).toEqual([11, 10]);
     expect(res.encerradasRecentes.map((a) => a.id)).toEqual([12]);
     expect(res.turmasDestaque.map((t) => t.id)).toEqual([2, 1]);
+  });
+
+  it("identifica corretamente atividades em andamento (inicio <= agora <= prazo)", () => {
+    const agora = new Date("2026-11-29T18:00:00Z");
+
+    expect(
+      atividadeEmAndamentoAgora(
+        { inicio: "2026-11-29T17:00:00Z", prazo: "2026-11-29T19:00:00Z" },
+        agora,
+      ),
+    ).toBe(true);
+
+    // Ainda não começou
+    expect(
+      atividadeEmAndamentoAgora(
+        { inicio: "2026-11-29T18:30:00Z", prazo: "2026-11-29T20:00:00Z" },
+        agora,
+      ),
+    ).toBe(false);
+
+    // Já encerrou
+    expect(
+      atividadeEmAndamentoAgora(
+        { inicio: "2026-11-29T15:00:00Z", prazo: "2026-11-29T17:30:00Z" },
+        agora,
+      ),
+    ).toBe(false);
+
+    // Sem início definido, antes do prazo
+    expect(
+      atividadeEmAndamentoAgora(
+        { inicio: null, prazo: "2026-11-29T20:00:00Z" },
+        agora,
+      ),
+    ).toBe(true);
   });
 });
