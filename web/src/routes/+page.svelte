@@ -40,7 +40,7 @@
   }
 </script>
 
-<svelte:head><title>Entrar — Seno</title></svelte:head>
+<svelte:head><title>Seno</title></svelte:head>
 
 <TelaAcesso>
   <form class="formulario" onsubmit={entrar}>
