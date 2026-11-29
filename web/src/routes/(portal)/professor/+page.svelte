@@ -1,6 +1,9 @@
 <script lang="ts">
   import { dataHora, prazoRelativo } from "#lib/formato";
-  import { resumirDashboardProfessor } from "#lib/professor-dashboard";
+  import {
+    atividadeEmAndamentoAgora,
+    resumirDashboardProfessor,
+  } from "#lib/professor-dashboard";
   import {
     formatarQuantidadeAlunos,
     tituloCardTurma,
@@ -80,7 +83,8 @@
         <ul class="linhas">
           {#each resumo.proximasAtribuicoes as a (a.id)}
             {@const rel = a.prazo ? prazoRelativo(a.prazo) : null}
-            <li>
+            {@const emCurso = atividadeEmAndamentoAgora(a)}
+            <li class="linha-row">
               <a class="linha-link" href={`/professor/atribuicoes/${a.id}/entregas`}>
                 <div class="linha-principal">
                   <strong class="linha-titulo">
@@ -99,6 +103,15 @@
                   {/if}
                 </div>
               </a>
+              {#if emCurso}
+                <a
+                  class="btn-monitorar"
+                  href={`/professor/atribuicoes/${a.id}/monitoramento`}
+                >
+                  <span class="ponto-ao-vivo" aria-hidden="true"></span>
+                  Monitorar
+                </a>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -386,6 +399,45 @@
     font-weight: 600;
     color: var(--seno-blue-700);
     white-space: nowrap;
+  }
+
+  .linha-row {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+  }
+
+  .linha-row .linha-link {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .btn-monitorar {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.35rem 0.7rem;
+    border-radius: var(--raio-md);
+    background: var(--seno-blue-600);
+    color: var(--seno-white);
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background-color 0.12s ease;
+  }
+
+  .btn-monitorar:hover {
+    background: var(--seno-blue-700);
+    color: var(--seno-white);
+  }
+
+  .ponto-ao-vivo {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #86efac;
   }
 
   .vazio-painel {

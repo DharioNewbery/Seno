@@ -9,6 +9,25 @@ export interface ResumoDashboardProfessor {
   turmasDestaque: Turma[];
 }
 
+/**
+ * Indica se a atribuição está acontecendo neste momento:
+ * inicio <= agora <= prazo (se inicio não estiver definido, considera aberta até o prazo).
+ */
+export function atividadeEmAndamentoAgora(
+  a: Pick<Atribuicao, "inicio" | "prazo">,
+  agora: Date = new Date(),
+): boolean {
+  if (!a.prazo) return false;
+  const agoraMs = agora.getTime();
+  const prazoMs = new Date(a.prazo).getTime();
+  if (!Number.isFinite(prazoMs) || agoraMs > prazoMs) return false;
+  if (a.inicio) {
+    const inicioMs = new Date(a.inicio).getTime();
+    if (Number.isFinite(inicioMs) && agoraMs < inicioMs) return false;
+  }
+  return true;
+}
+
 export function resumirDashboardProfessor(
   turmasAtivas: Turma[],
   atribuicoes: Atribuicao[],
