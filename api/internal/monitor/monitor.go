@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -40,13 +41,23 @@ var (
 	ErrSemTarefas = errors.New("atividade sem tarefas ativas")
 )
 
+type estadoCacheEntry struct {
+	estado   *contract.EstadoAtividade
+	latencia int64
+	expiraEm time.Time
+}
+
+const estadoCacheTTL = 4 * time.Second
+
 type Service struct {
-	st        *store.Store
-	audit     *platform.Audit
-	url       string // base do Monitor vista pela API (ex.: http://monitor:8081)
-	publicURL string // base do Monitor vista pelo NAVEGADOR (redirect)
-	secret    []byte
-	http      *http.Client
+	st          *store.Store
+	audit       *platform.Audit
+	url         string // base do Monitor vista pela API (ex.: http://monitor:8081)
+	publicURL   string // base do Monitor vista pelo NAVEGADOR (redirect)
+	secret      []byte
+	http        *http.Client
+	muCache     sync.Mutex
+	estadoCache map[string]estadoCacheEntry
 }
 
 // ErrMonitorIndisponivel sinaliza falha de comunicação com o serviço Monitor.
@@ -1106,6 +1117,77 @@ func (s *Service) ObterSubmissao(ctx context.Context, mid string, alunoID int64)
 		return nil, mapearErroHTTPMonitor("obter submissão", nil, resp.StatusCode, corpo)
 	}
 	var det DetalhesSubmissao
+	if err := json.NewDecoder(resp.Body).Decode(&det); err != nil {
+		return nil, err
+	}
+	return &det, nil
+}
+
+// EstadoAoVivo busca o estado consolidado da atividade no Monitor com cache
+// curto de 4s para proteger o Monitor contra múltiplos professores simultâneos.
+func (s *Service) EstadoAoVivo(ctx context.Context, mid string) (*contract.EstadoAtividade, int64, error) {
+	if !s.Ligado() {
+		return nil, 0, ErrMonitorIndisponivel
+	}
+	agora := time.Now()
+	s.muCache.Lock()
+	if s.estadoCache != nil {
+		if entry, ok := s.estadoCache[mid]; ok && agora.Before(entry.expiraEm) {
+			s.muCache.Unlock()
+			return entry.estado, entry.latencia, nil
+		}
+	}
+	s.muCache.Unlock()
+
+	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	inicio := time.Now()
+	est, err := s.pegaEstado(callCtx, mid)
+	latMs := time.Since(inicio).Milliseconds()
+	if err != nil {
+		return nil, latMs, err
+	}
+
+	s.muCache.Lock()
+	if s.estadoCache == nil {
+		s.estadoCache = make(map[string]estadoCacheEntry)
+	}
+	s.estadoCache[mid] = estadoCacheEntry{
+		estado:   est,
+		latencia: latMs,
+		expiraEm: time.Now().Add(estadoCacheTTL),
+	}
+	s.muCache.Unlock()
+	return est, latMs, nil
+}
+
+// ObterTentativa busca o rascunho em andamento de um aluno no Monitor via HMAC.
+func (s *Service) ObterTentativa(ctx context.Context, mid string, alunoID int64) (*contract.TentativaMonitorDetalhes, error) {
+	if !s.Ligado() {
+		return nil, platform.NewAPIError(
+			http.StatusServiceUnavailable, platform.CodeServiceUnavailable,
+			"Integração com o Monitor está desligada.")
+	}
+	mac, tempo := contract.AssinarMAC(s.secret, time.Now(), nil)
+	url := fmt.Sprintf("%s/interna/v1/atividades/%s/alunos/%d/tentativa", s.url, mid, alunoID)
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set(contract.HeaderMAC, mac)
+	req.Header.Set(contract.HeaderTime, tempo)
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, mapearErroHTTPMonitor("obter tentativa", err, 0, nil)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		corpo, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, mapearErroHTTPMonitor("obter tentativa", nil, resp.StatusCode, corpo)
+	}
+	var det contract.TentativaMonitorDetalhes
 	if err := json.NewDecoder(resp.Body).Decode(&det); err != nil {
 		return nil, err
 	}
