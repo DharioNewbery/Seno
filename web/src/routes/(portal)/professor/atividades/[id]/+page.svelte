@@ -1,99 +1,346 @@
 <script lang="ts">
-  // Criação de atividade: nome + lista de tarefas (do banco) com ordem
-  // definida visualmente (drag-and-drop e click & add), pontuação e linguagem por tarefa.
+  import { enhance } from "$app/forms";
+  import { tick } from "svelte";
   import type { PageProps } from "./$types";
   import {
-    adicionarAoWorkspace,
-    removerDoWorkspace,
-    moverWorkspaceParaAtividade,
-    removerDaAtividade,
-    reordenarAtividade,
-    serializarAtributos,
-    filtrarTarefas,
-    paginar,
-    type AtributoAtividade,
-  } from "#lib/atividade-workspace";
+    calcularTotalPontos,
+    chaveRascunhoAtividade,
+    reordenarItens,
+    rotuloTipoTarefa,
+    serializarItensParaSalvar,
+    snapshotEstadoAtividade,
+    validarRascunhoAtividade,
+    type ItemTarefaAtividade,
+    type TipoTarefaEditor,
+  } from "#lib/atividade-editor";
+  import { filtrarTarefas, paginar } from "#lib/atividade-workspace";
 
   let { data, form }: PageProps = $props();
 
-  const atividade = $derived(
-    data.atividade as
-      | {
-          nome?: string;
-          bloqueada?: boolean;
-          tarefas?: { tarefa_id: number; valor_pts: number; linguagem: string }[];
-        }
-      | null,
-  );
+  const atividade = $derived(data.atividade);
   const bloqueada = $derived(Boolean(atividade?.bloqueada));
 
+  let atividadeCarregadaId = $state<number | null>(null);
+  let salvando = $state(false);
+
   let nome = $state("");
-  let atributos = $state<AtributoAtividade[]>([]);
-  let carregado = $state(false);
-  let confirmando = $state(false);
+  let itens = $state<ItemTarefaAtividade[]>([]);
+  let seqNova = $state(1);
+  let snapshotBase = $state("");
 
-  $effect(() => {
-    if (carregado || !atividade) return;
-    nome = atividade.nome ?? "";
-    atributos = (atividade.tarefas ?? []).map((t) => ({
-      tarefa_id: t.tarefa_id,
-      valor_pts: t.valor_pts,
-      linguagem: t.linguagem,
-      expandida: false,
-    }));
-    carregado = true;
-  });
+  // Edição inline do nome da atividade na sidebar
+  let editandoNomeAtividade = $state(false);
 
-  // Linha inferior: tarefas importadas para o workspace e ainda não adicionadas à atividade
-  let workspaceTarefas = $state<number[]>([]);
+  // Edição inline de título ou enunciado de uma tarefa nova
+  let editandoCampo = $state<{
+    chave: string;
+    campo: "nome" | "enunciado";
+  } | null>(null);
 
-  // Tarefa selecionada no workspace (ao clicar, mostra opções de remoção e adição)
-  let cardSelecionadoId = $state<number | null>(null);
+  // Formulários ocultos para ações confirmadas via popup
+  let formDuplicar = $state<HTMLFormElement | null>(null);
+  let formExcluir = $state<HTMLFormElement | null>(null);
 
-  // JSON final para gravação no servidor
-  let atributosJSON = $derived(serializarAtributos(atributos));
+  // Popup de confirmação antes de ações que perdem progresso
+  let modalConfirmacao = $state<{
+    titulo: string;
+    mensagem: string;
+    textoConfirmar: string;
+    perigo?: boolean;
+    aoConfirmar: () => void;
+  } | null>(null);
 
-  // Estado do modal de importação de tarefas
-  let modalAberto = $state(false);
+  // Destaque temporário ao clicar em uma tarefa na barra lateral
+  let tarefaDestacada = $state<string | null>(null);
+  let timerDestaque: number | null = null;
+
+  // Modal "Adicionar tarefa existente"
+  let modalExistenteAberto = $state(false);
   let buscaModal = $state("");
   let paginaModal = $state(1);
   let selecionadasModal = $state<number[]>([]);
-  const porPagina = 6;
+  const porPagina = 8;
 
-  // Estado do Drag and Drop
-  let dragging = $state<
-    | { tipo: "workspace"; id: number }
-    | { tipo: "atividade"; index: number }
-    | null
-  >(null);
+  // Drag-and-drop na barra lateral esquerda
+  let draggingIndex = $state<number | null>(null);
   let dropTargetIndex = $state<number | null>(null);
-  let dropOverWorkspace = $state(false);
 
-  function tarefaDe(id: number | null) {
-    if (id == null) return null;
-    return (data.tarefas ?? []).find((x) => x.id === id) ?? null;
+  const totalPontos = $derived(calcularTotalPontos(itens));
+  const tarefasJSON = $derived(serializarItensParaSalvar(itens));
+  const snapshotAtual = $derived(snapshotEstadoAtividade(nome, itens));
+  const modificada = $derived(
+    atividadeCarregadaId === data.id &&
+      snapshotBase !== "" &&
+      snapshotAtual !== snapshotBase,
+  );
+
+  const tarefasBanco = $derived(data.tarefas ?? []);
+  const tarefasFiltradas = $derived(filtrarTarefas(tarefasBanco, buscaModal));
+  const paginacao = $derived(
+    paginar(tarefasFiltradas, paginaModal, porPagina),
+  );
+
+  function lerRascunho(id: number) {
+    if (typeof window === "undefined") return null;
+    try {
+      const bruto = window.localStorage.getItem(chaveRascunhoAtividade(id));
+      if (!bruto) return null;
+      return validarRascunhoAtividade(JSON.parse(bruto));
+    } catch {
+      return null;
+    }
   }
 
-  // ---- Modal ----
-  function abrirModal() {
-    modalAberto = true;
+  function salvarRascunho(id: number) {
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem(
+        chaveRascunhoAtividade(id),
+        JSON.stringify({ nome, itens, seqNova }),
+      );
+    } catch {
+      // Ignora erro de cota/modo privado no armazenamento local.
+    }
+  }
+
+  function limparRascunho(id: number) {
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.removeItem(chaveRascunhoAtividade(id));
+    } catch {
+      // Ignora erro de armazenamento local.
+    }
+  }
+
+  function hidratarDaAtividade(ignorarRascunho = false) {
+    if (!atividade) return;
+    const nomeServidor = atividade.nome ?? "";
+    const lista = atividade.tarefas ?? [];
+    const itensServidor: ItemTarefaAtividade[] = lista.map((t) => {
+      const refBanco = tarefasBanco.find((x) => x.id === t.tarefa_id);
+      const tipo: TipoTarefaEditor =
+        (t.tarefa_tipo ?? refBanco?.tipo) === "arquivo_submissao"
+          ? "arquivo_submissao"
+          : "programacao";
+      return {
+        chave: `banco-${t.tarefa_id}`,
+        tarefa_id: t.tarefa_id,
+        doBanco: true,
+        nome: t.tarefa_nome ?? refBanco?.nome ?? `Tarefa #${t.tarefa_id}`,
+        enunciado: t.tarefa_enunciado ?? refBanco?.enunciado ?? "",
+        tipo,
+        valor_pts: t.valor_pts ?? 0,
+        linguagem: tipo === "arquivo_submissao" ? "" : (t.linguagem || "python"),
+      };
+    });
+
+    snapshotBase = snapshotEstadoAtividade(nomeServidor, itensServidor);
+
+    const rascunho =
+      !ignorarRascunho && !bloqueada ? lerRascunho(data.id) : null;
+    if (rascunho) {
+      nome = rascunho.nome;
+      itens = rascunho.itens;
+      seqNova = rascunho.seqNova;
+    } else {
+      nome = nomeServidor;
+      itens = itensServidor;
+      seqNova = 1;
+    }
+
+    editandoNomeAtividade = false;
+    editandoCampo = null;
+    modalConfirmacao = null;
+    atividadeCarregadaId = data.id;
+  }
+
+  $effect(() => {
+    if (!atividade) return;
+    if (atividadeCarregadaId !== data.id) {
+      hidratarDaAtividade(false);
+    }
+  });
+
+  // Persiste rascunho localmente enquanto houver modificações não salvas
+  $effect(() => {
+    if (atividadeCarregadaId !== data.id || bloqueada) return;
+    void snapshotAtual;
+    if (modificada) {
+      salvarRascunho(data.id);
+    } else {
+      limparRascunho(data.id);
+    }
+  });
+
+  function solicitarCancelar() {
+    if (!modificada) return;
+    modalConfirmacao = {
+      titulo: "Descartar alterações?",
+      mensagem:
+        "Você tem alterações não salvas. Ao cancelar, todo o progresso de edição será perdido.",
+      textoConfirmar: "Descartar alterações",
+      perigo: true,
+      aoConfirmar: () => {
+        limparRascunho(data.id);
+        hidratarDaAtividade(true);
+      },
+    };
+  }
+
+  function solicitarDuplicar() {
+    if (!modificada) {
+      limparRascunho(data.id);
+      formDuplicar?.requestSubmit();
+      return;
+    }
+    modalConfirmacao = {
+      titulo: "Duplicar sem salvar?",
+      mensagem:
+        "Existem alterações não salvas nesta atividade. Se continuar, o progresso de edição atual será perdido e a cópia usará a última versão salva.",
+      textoConfirmar: "Duplicar e perder alterações",
+      perigo: true,
+      aoConfirmar: () => {
+        modalConfirmacao = null;
+        limparRascunho(data.id);
+        formDuplicar?.requestSubmit();
+      },
+    };
+  }
+
+  function solicitarExcluir() {
+    modalConfirmacao = {
+      titulo: "Excluir atividade?",
+      mensagem: modificada
+        ? "Existem alterações não salvas e todo o progresso de edição será perdido. Deseja excluir definitivamente esta atividade?"
+        : "Deseja excluir definitivamente esta atividade? Esta ação não pode ser desfeita.",
+      textoConfirmar: "Excluir",
+      perigo: true,
+      aoConfirmar: () => {
+        modalConfirmacao = null;
+        limparRascunho(data.id);
+        formExcluir?.requestSubmit();
+      },
+    };
+  }
+
+  function focar(node: { focus: () => void; select?: () => void; tagName?: string }) {
+    node.focus();
+    if (node.tagName === "INPUT" && node.select) {
+      node.select();
+    }
+  }
+
+  function ajustarAlturaTextarea(node: {
+    style: { height: string };
+    scrollHeight: number;
+  }) {
+    node.style.height = "auto";
+    node.style.height = `${node.scrollHeight}px`;
+  }
+
+  function autoExpandir(node: {
+    style: { height: string };
+    scrollHeight: number;
+  }) {
+    ajustarAlturaTextarea(node);
+  }
+
+  // ---- Nome da atividade (sidebar) ----
+  function iniciarEdicaoNomeAtividade() {
+    if (bloqueada) return;
+    editandoNomeAtividade = true;
+  }
+
+  function finalizarEdicaoNomeAtividade() {
+    editandoNomeAtividade = false;
+  }
+
+  // ---- Tarefas inline ----
+  async function criarTarefaNova() {
+    if (bloqueada) return;
+    const chave = `nova-${seqNova++}`;
+    itens = [
+      ...itens,
+      {
+        chave,
+        tarefa_id: null,
+        doBanco: false,
+        nome: "",
+        enunciado: "",
+        tipo: "programacao",
+        valor_pts: 10,
+        linguagem: "python",
+      },
+    ];
+    editandoCampo = { chave, campo: "nome" };
+    await tick();
+    document
+      .getElementById(`tarefa-${chave}`)
+      ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  function iniciarEdicaoCampo(
+    item: ItemTarefaAtividade,
+    campo: "nome" | "enunciado",
+  ) {
+    if (bloqueada || item.doBanco) return;
+    editandoCampo = { chave: item.chave, campo };
+  }
+
+  function finalizarEdicaoCampo() {
+    editandoCampo = null;
+  }
+
+  function alterarTipoTarefa(item: ItemTarefaAtividade, novoTipo: TipoTarefaEditor) {
+    if (bloqueada || item.doBanco) return;
+    item.tipo = novoTipo;
+    if (novoTipo === "arquivo_submissao") {
+      item.linguagem = "";
+    } else if (!["python", "c", "cpp"].includes(item.linguagem)) {
+      item.linguagem = "python";
+    }
+  }
+
+  function removerTarefa(index: number) {
+    if (bloqueada) return;
+    const removida = itens[index];
+    itens = itens.filter((_, i) => i !== index);
+    if (removida && editandoCampo?.chave === removida.chave) {
+      editandoCampo = null;
+    }
+  }
+
+  async function rolarParaTarefa(chave: string) {
+    document
+      .getElementById(`tarefa-${chave}`)
+      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+
+    if (timerDestaque) {
+      window.clearTimeout(timerDestaque);
+      timerDestaque = null;
+    }
+    tarefaDestacada = null;
+    await tick();
+    tarefaDestacada = chave;
+    timerDestaque = window.setTimeout(() => {
+      tarefaDestacada = null;
+      timerDestaque = null;
+    }, 1500);
+  }
+
+  // ---- Modal "Adicionar tarefa existente" ----
+  function abrirModalExistente() {
+    if (bloqueada) return;
+    modalExistenteAberto = true;
     buscaModal = "";
     paginaModal = 1;
     selecionadasModal = [];
   }
 
-  function fecharModal() {
-    modalAberto = false;
+  function fecharModalExistente() {
+    modalExistenteAberto = false;
     selecionadasModal = [];
   }
-
-  const tarefasFiltradas = $derived(
-    filtrarTarefas(data.tarefas ?? [], buscaModal),
-  );
-
-  const paginacao = $derived(
-    paginar(tarefasFiltradas, paginaModal, porPagina),
-  );
 
   function toggleSelecaoModal(id: number) {
     if (selecionadasModal.includes(id)) {
@@ -103,182 +350,78 @@
     }
   }
 
-  function selecionarTodasPagina() {
-    const idsPagina = paginacao.itens
-      .map((t) => t.id)
-      .filter(
-        (id) =>
-          !workspaceTarefas.includes(id) &&
-          !atributos.some((a) => a.tarefa_id === id),
-      );
-    const novoSet = new Set([...selecionadasModal, ...idsPagina]);
-    selecionadasModal = Array.from(novoSet);
-  }
-
-  function desmarcarTodasModal() {
-    selecionadasModal = [];
-  }
-
-  function confirmarImportacao() {
-    const atvIds = atributos.map((a) => a.tarefa_id);
-    workspaceTarefas = adicionarAoWorkspace(
-      workspaceTarefas,
-      selecionadasModal,
-      atvIds,
+  function confirmarAdicionarExistentes() {
+    const idsExistentes = new Set(
+      itens.map((i) => i.tarefa_id).filter((id): id is number => id != null),
     );
-    fecharModal();
-  }
-
-  // ---- Ações do Workspace (Click & Add / Remover) ----
-  function toggleCardWorkspace(id: number) {
-    cardSelecionadoId = cardSelecionadoId === id ? null : id;
-  }
-
-  function addTarefaDoWorkspace(id: number) {
-    const t = tarefaDe(id);
-    const res = moverWorkspaceParaAtividade(
-      workspaceTarefas,
-      atributos,
-      id,
-      atributos.length,
-      t?.tipo === "arquivo_submissao" ? { linguagem: "" } : undefined,
-    );
-    workspaceTarefas = res.workspace;
-    atributos = res.atributos;
-    if (cardSelecionadoId === id) cardSelecionadoId = null;
-  }
-
-  function removerDoWorkspaceClick(id: number) {
-    workspaceTarefas = removerDoWorkspace(workspaceTarefas, id);
-    if (cardSelecionadoId === id) cardSelecionadoId = null;
-  }
-
-  // ---- Ações da Atividade ----
-  function removerAtividadeClick(index: number) {
-    const res = removerDaAtividade(atributos, index, workspaceTarefas);
-    workspaceTarefas = res.workspace;
-    atributos = res.atributos;
-  }
-
-  function toggleExpandida(index: number) {
-    if (atributos[index]) {
-      atributos[index].expandida = !atributos[index].expandida;
+    const novos: ItemTarefaAtividade[] = [];
+    for (const id of selecionadasModal) {
+      if (idsExistentes.has(id)) continue;
+      const t = tarefasBanco.find((x) => x.id === id);
+      if (!t) continue;
+      const tipo: TipoTarefaEditor =
+        t.tipo === "arquivo_submissao" ? "arquivo_submissao" : "programacao";
+      novos.push({
+        chave: `banco-${t.id}`,
+        tarefa_id: t.id,
+        doBanco: true,
+        nome: t.nome,
+        enunciado: t.enunciado ?? "",
+        tipo,
+        valor_pts: 10,
+        linguagem: tipo === "arquivo_submissao" ? "" : "python",
+      });
     }
-  }
-
-  // ---- Drag & Drop ----
-  function onDragStartWorkspace(e: DragEvent, id: number) {
-    dragging = { tipo: "workspace", id };
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData("text/plain", String(id));
+    if (novos.length > 0) {
+      itens = [...itens, ...novos];
     }
+    fecharModalExistente();
   }
 
-  function onDragStartAtividade(e: DragEvent, index: number) {
-    dragging = { tipo: "atividade", index };
+  // ---- Drag & Drop na barra lateral esquerda ----
+  function onDragStartSidebar(e: DragEvent, index: number) {
+    if (bloqueada) return;
+    draggingIndex = index;
     if (e.dataTransfer) {
       e.dataTransfer.effectAllowed = "move";
       e.dataTransfer.setData("text/plain", String(index));
     }
   }
 
-  function onDragEnd() {
-    dragging = null;
-    dropTargetIndex = null;
-    dropOverWorkspace = false;
-  }
-
-  function onDragOverContainer(e: DragEvent) {
-    e.preventDefault();
-    if (!dragging) return;
-    if (atributos.length === 0) {
-      dropTargetIndex = 0;
-    } else {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.classList.contains("secao-atividade") ||
-          target.classList.contains("lista-tarefas") ||
-          target.classList.contains("badge-total"))
-      ) {
-        dropTargetIndex = atributos.length;
-      }
-    }
-  }
-
-  function onDragLeaveContainer(e: DragEvent) {
-    const related = e.relatedTarget as HTMLElement | null;
-    const current = e.currentTarget as HTMLElement | null;
-    if (current && !current.contains(related)) {
-      dropTargetIndex = null;
-    }
-  }
-
-  function onDragOverItem(e: DragEvent, index: number) {
+  function onDragOverSidebarItem(e: DragEvent, index: number) {
+    if (bloqueada || draggingIndex === null) return;
     e.preventDefault();
     e.stopPropagation();
-    if (!dragging) return;
-
-    const targetEl = e.currentTarget as HTMLElement | null;
-    if (!targetEl) return;
-    const rect = targetEl.getBoundingClientRect();
+    const el = e.currentTarget as HTMLElement | null;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
     const offsetY = e.clientY - rect.top;
+    dropTargetIndex = offsetY < rect.height / 2 ? index : index + 1;
+  }
 
-    // Metade superior insere antes do item; metade inferior insere depois
-    if (offsetY < rect.height / 2) {
-      dropTargetIndex = index;
-    } else {
-      dropTargetIndex = index + 1;
+  function onDragOverSidebarLista(e: DragEvent) {
+    if (bloqueada || draggingIndex === null) return;
+    e.preventDefault();
+    if (dropTargetIndex === null) {
+      dropTargetIndex = itens.length;
     }
   }
 
-  function onDropActivity(e: DragEvent) {
+  function onDropSidebar(e: DragEvent) {
+    if (bloqueada || draggingIndex === null) return;
     e.preventDefault();
     e.stopPropagation();
-    if (!dragging) return;
-
-    const targetIdx = dropTargetIndex ?? atributos.length;
-
-    if (dragging.tipo === "workspace") {
-      const t = tarefaDe(dragging.id);
-      const res = moverWorkspaceParaAtividade(
-        workspaceTarefas,
-        atributos,
-        dragging.id,
-        targetIdx,
-        t?.tipo === "arquivo_submissao" ? { linguagem: "" } : undefined,
-      );
-      workspaceTarefas = res.workspace;
-      atributos = res.atributos;
-      if (cardSelecionadoId === dragging.id) cardSelecionadoId = null;
-    } else if (dragging.tipo === "atividade") {
-      atributos = reordenarAtividade(atributos, dragging.index, targetIdx);
-    }
-
-    onDragEnd();
+    const target = dropTargetIndex ?? itens.length;
+    itens = reordenarItens(itens, draggingIndex, target);
+    onDragEndSidebar();
   }
 
-  function onDragOverWorkspaceZone(e: DragEvent) {
-    if (dragging && dragging.tipo === "atividade") {
-      e.preventDefault();
-      dropOverWorkspace = true;
-    }
+  function onDragEndSidebar() {
+    draggingIndex = null;
+    dropTargetIndex = null;
   }
 
-  function onDragLeaveWorkspaceZone() {
-    dropOverWorkspace = false;
-  }
-
-  function onDropWorkspaceZone(e: DragEvent) {
-    e.preventDefault();
-    if (dragging && dragging.tipo === "atividade") {
-      removerAtividadeClick(dragging.index);
-    }
-    onDragEnd();
-  }
-
-  function lingLabel(l: string) {
+  function labelLinguagem(l: string): string {
     switch (l) {
       case "python":
         return "Python";
@@ -294,469 +437,592 @@
 
 <svelte:window
   onkeydown={(e) => {
-    if (e.key === "Escape" && modalAberto) fecharModal();
+    if (e.key === "Escape") {
+      if (modalConfirmacao) {
+        modalConfirmacao = null;
+      } else if (modalExistenteAberto) {
+        fecharModalExistente();
+      }
+    }
   }}
 />
 
-<section class="nova-atividade">
-  {#if data.erro}
-    <p class="aviso erro" role="alert">{data.erro}</p>
-  {:else if atividade}
-    {#if form?.erro}
-      <p class="aviso erro" role="alert">{form.erro}</p>
-    {/if}
-    {#if form?.ok}
-      <p class="aviso ok">{form.ok}</p>
-    {/if}
+{#if data.erro}
+  <p class="aviso erro" role="alert">{data.erro}</p>
+{:else if atividade}
+  <div class="editor-atividade">
+    <!-- Barra lateral esquerda -->
+    <aside class="sidebar" aria-label="Resumo e ordem das tarefas">
+      <div class="sidebar-fixa">
+        <!-- 1. Nome da atividade + status de salvamento alinhado à direita -->
+        <div class="bloco-titulo">
+          <div class="titulo-linha">
+            <div class="titulo-wrap">
+              {#if editandoNomeAtividade && !bloqueada}
+                <input
+                  type="text"
+                  class="input-titulo-sidebar"
+                  bind:value={nome}
+                  maxlength="128"
+                  placeholder="Nome da atividade"
+                  use:focar
+                  onblur={finalizarEdicaoNomeAtividade}
+                  onkeydown={(e) => {
+                    if (e.key === "Enter" || e.key === "Escape") {
+                      e.preventDefault();
+                      finalizarEdicaoNomeAtividade();
+                    }
+                  }}
+                />
+              {:else if !bloqueada}
+                <button
+                  type="button"
+                  class="titulo-sidebar editavel"
+                  onclick={iniciarEdicaoNomeAtividade}
+                  title="Clique para editar o nome"
+                >
+                  {nome || "Sem título"}
+                </button>
+              {:else}
+                <h1 class="titulo-sidebar">{nome || "Sem título"}</h1>
+              {/if}
+            </div>
 
-    <div class="cabeca">
-      <div class="titulo-area">
-        <h2>{nome || "Atividade"}</h2>
-        {#if bloqueada}
-          <span class="badge-bloqueada">Em uso · Somente leitura</span>
-        {/if}
-      </div>
-      <div class="acoes">
-        <a class="link" href="/professor/atividades">← Banco</a>
-        <form method="POST" action="?/duplicar">
-          <button class="peq">Duplicar</button>
-        </form>
-        {#if !bloqueada}
-          {#if confirmando}
-            <form method="POST" action="?/excluir" class="confirma">
-              <span>Excluir definitivamente?</span>
-              <button class="peq vermelho">Sim</button>
-              <button type="button" class="peq" onclick={() => (confirmando = false)}>
-                Não
+            {#if !bloqueada}
+              <span
+                class="status-salvamento"
+                class:nao-salvo={modificada}
+                class:salvo={!modificada}
+                aria-live="polite"
+              >
+                {#if modificada}
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="12" cy="12" r="9" />
+                    <line x1="12" y1="8" x2="12" y2="12.5" />
+                    <circle cx="12" cy="16" r="0.8" fill="currentColor" stroke="none" />
+                  </svg>
+                  <span>Não salvo</span>
+                {:else}
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="12" cy="12" r="9" />
+                    <polyline points="8.5 12.5 11 15 15.5 9.5" />
+                  </svg>
+                  <span>Salvo</span>
+                {/if}
+              </span>
+            {/if}
+          </div>
+
+          {#if bloqueada}
+            <p class="nota-bloqueio">Em uso · Somente leitura</p>
+          {/if}
+        </div>
+
+        <!-- 2. Lista de todas as tarefas na ordem (drag-and-drop para reordenar) -->
+        <div
+          class="sidebar-tarefas"
+          role="list"
+          aria-label="Ordem das tarefas"
+          ondragover={onDragOverSidebarLista}
+          ondrop={onDropSidebar}
+        >
+          {#if itens.length === 0}
+            <p class="sidebar-vazio">Nenhuma tarefa ainda.</p>
+          {:else}
+            {#each itens as item, i (item.chave)}
+              {#if dropTargetIndex === i}
+                <div class="indicador-drop" role="presentation"></div>
+              {/if}
+
+              <div
+                class="sidebar-item"
+                class:arrastando={draggingIndex === i}
+                class:arrastavel={!bloqueada}
+                role="listitem"
+                draggable={!bloqueada}
+                ondragstart={(e) => onDragStartSidebar(e, i)}
+                ondragover={(e) => onDragOverSidebarItem(e, i)}
+                ondragend={onDragEndSidebar}
+              >
+                {#if !bloqueada}
+                  <span class="puxador" aria-hidden="true" title="Arraste para reordenar">⋮⋮</span>
+                {/if}
+                <button
+                  type="button"
+                  class="sidebar-item-btn"
+                  onclick={() => rolarParaTarefa(item.chave)}
+                >
+                  <span class="sidebar-ordem">{i + 1}.</span>
+                  <span class="sidebar-nome">{item.nome.trim() || "Nova tarefa"}</span>
+                </button>
+                <span class="sidebar-pts">{item.valor_pts}</span>
+              </div>
+
+              {#if i === itens.length - 1 && dropTargetIndex === itens.length}
+                <div class="indicador-drop" role="presentation"></div>
+              {/if}
+            {/each}
+          {/if}
+        </div>
+
+        <!-- 3. Pontuação máxima alinhada com as pontuações individuais -->
+        <div class="pontuacao-maxima">
+          <span class="rotulo-ptos">Pontuação máxima</span>
+          <strong class="valor-ptos">{totalPontos}</strong>
+        </div>
+
+        <!-- Ações da atividade -->
+        <div class="sidebar-acoes">
+          {#if !bloqueada}
+            <form
+              method="POST"
+              action="?/salvar"
+              use:enhance={() => {
+                salvando = true;
+                return async ({ result, update }) => {
+                  if (result.type === "success") {
+                    limparRascunho(data.id);
+                  }
+                  await update({ reset: false });
+                  await tick();
+                  salvando = false;
+                  if (result.type === "success") {
+                    hidratarDaAtividade(true);
+                  }
+                };
+              }}
+            >
+              <input type="hidden" name="nome" value={nome} />
+              <input type="hidden" name="tarefas" value={tarefasJSON} />
+              <button
+                type="submit"
+                class="nova btn-salvar"
+                disabled={salvando || !modificada || itens.length === 0}
+              >
+                {salvando ? "Salvando..." : "Salvar atividade"}
               </button>
             </form>
-          {:else}
-            <button class="peq vermelho" onclick={() => (confirmando = true)}>
-              Excluir
+
+            <button
+              type="button"
+              class="btn-secundario btn-cancelar-sidebar"
+              disabled={salvando || !modificada}
+              onclick={solicitarCancelar}
+            >
+              Cancelar
             </button>
           {/if}
-        {/if}
+
+          <div class="acoes-secundarias">
+            <form method="POST" action="?/duplicar" bind:this={formDuplicar} hidden></form>
+            <button type="button" class="acao-texto" onclick={solicitarDuplicar}>
+              Duplicar
+            </button>
+
+            {#if !bloqueada}
+              <form method="POST" action="?/excluir" bind:this={formExcluir} hidden></form>
+              <button
+                type="button"
+                class="acao-texto perigo"
+                onclick={solicitarExcluir}
+              >
+                Excluir
+              </button>
+            {/if}
+          </div>
+        </div>
       </div>
-    </div>
+    </aside>
 
-    {#if bloqueada}
-      <p class="aviso aviso-bloqueio" role="status">
-        Esta atividade já foi utilizada em turma e aberta por pelo menos um aluno. A edição e a
-        exclusão estão bloqueadas para preservar notas e correções existentes — utilize
-        <strong>Duplicar</strong> para criar uma cópia editável.
-      </p>
-    {/if}
+    <!-- Área principal no meio -->
+    <section class="principal" aria-label="Tarefas da atividade">
+      {#if form?.erro}
+        <p class="aviso erro" role="alert">{form.erro}</p>
+      {/if}
+      {#if bloqueada}
+        <p class="aviso" role="status">
+          Esta atividade já foi aberta por um aluno e está em modo somente leitura. Utilize
+          <strong>Duplicar</strong> para criar uma cópia editável.
+        </p>
+      {/if}
 
-    <form method="POST" action="?/salvar" class="cartao">
-      <div class="cartao-cabecalho">
-        <h2>Configurar atividade</h2>
-        <span class="dica">
-          {bloqueada
-            ? "Visualização somente leitura."
-            : "Arraste ou clique nas tarefas do workspace para estruturar a atividade."}
-        </span>
-      </div>
+      {#if !bloqueada}
+        <div class="barra-topo-lista">
+          <button type="button" class="nova" onclick={criarTarefaNova}>
+            Criar tarefa nova
+          </button>
+          <button
+            type="button"
+            class="btn-secundario"
+            onclick={abrirModalExistente}
+          >
+            Adicionar tarefa existente
+          </button>
+        </div>
+      {/if}
 
-      <label class="campo-nome">
-        <span>Nome da atividade</span>
-        <input
-          name="nome"
-          bind:value={nome}
-          required
-          maxlength="128"
-          placeholder="Ex: Prova 1"
-          disabled={bloqueada}
-        />
-      </label>
-
-      <!-- Lista de Tarefas da Atividade -->
-      <fieldset
-        class="secao-atividade"
-        ondragover={bloqueada ? undefined : onDragOverContainer}
-        ondragleave={bloqueada ? undefined : onDragLeaveContainer}
-        ondrop={bloqueada ? undefined : onDropActivity}
-      >
-      <legend>
-        Tarefas da atividade
-        {#if atributos.length > 0}
-          <span class="badge-total">({atributos.length})</span>
-        {/if}
-      </legend>
-
-      {#if atributos.length === 0}
-        <div
-          class="zona-vazia"
-          class:drop-ativo={dropTargetIndex === 0}
-        >
-          <span class="icone-alvo">🎯</span>
-          <strong>Nenhuma tarefa na atividade ainda</strong>
+      {#if itens.length === 0}
+        <div class="lista-vazia">
+          <p class="vazio-titulo">Nenhuma tarefa nesta atividade</p>
           <p class="dica">
-            Importe tarefas no workspace abaixo e arraste ou clique em "+ Adicionar" para incluí-las.
+            Crie uma tarefa nova diretamente aqui ou adicione uma tarefa existente do banco.
           </p>
         </div>
       {:else}
         <div class="lista-tarefas" role="list">
-          {#each atributos as a, i (a.tarefa_id)}
-            {@const t = tarefaDe(a.tarefa_id)}
-            <!-- Linha indicadora de drop antes do item -->
-            {#if dropTargetIndex === i}
-              <div class="indicador-drop" role="presentation"></div>
-            {/if}
+          {#each itens as item, i (item.chave)}
+            {@const editandoNome =
+              editandoCampo?.chave === item.chave &&
+              editandoCampo.campo === "nome"}
+            {@const editandoEnunciado =
+              editandoCampo?.chave === item.chave &&
+              editandoCampo.campo === "enunciado"}
 
-            <div
-              class="tarefa-item"
-              class:expandida={a.expandida}
+            <article
+              id={`tarefa-${item.chave}`}
+              class="tarefa-bloco"
+              class:destacada={tarefaDestacada === item.chave}
               role="listitem"
-              draggable={!bloqueada}
-              ondragstart={(e) => !bloqueada && onDragStartAtividade(e, i)}
-              ondragend={onDragEnd}
-              ondragover={(e) => !bloqueada && onDragOverItem(e, i)}
             >
-              <!-- Linha clicável superior / cabeçalho -->
-              <div class="tarefa-linha-container">
-                <button
-                  type="button"
-                  class="tarefa-linha-clicavel"
-                  onclick={() => toggleExpandida(i)}
-                  title={a.expandida ? "Clique para recolher opções" : "Clique para alterar pontuação e linguagem"}
-                >
-                  <div class="esquerda">
-                    <span class="puxador" title="Arraste para reposicionar">⋮⋮</span>
-                    <span class="ordem-numero" title="Ordem da tarefa">#{i + 1}</span>
-                    <div class="identidade-tarefa">
-                      <span class="nome-tarefa">{t ? t.nome : `Tarefa #${a.tarefa_id}`}</span>
-                      <span class="id-subtexto">ID #{a.tarefa_id}</span>
-                    </div>
-                  </div>
+              <!-- Linha 1: TÍTULO | TIPO (+ controles sutis) -->
+              <div class="tarefa-cabecalho">
+                <div class="tarefa-titulo-grupo">
+                  {#if editandoNome && !item.doBanco && !bloqueada}
+                    <input
+                      type="text"
+                      class="input-inline-titulo"
+                      bind:value={item.nome}
+                      maxlength="128"
+                      placeholder="Título da tarefa"
+                      use:focar
+                      onblur={finalizarEdicaoCampo}
+                      onkeydown={(e) => {
+                        if (e.key === "Enter" || e.key === "Escape") {
+                          e.preventDefault();
+                          finalizarEdicaoCampo();
+                        }
+                      }}
+                    />
+                  {:else if !item.doBanco && !bloqueada}
+                    <button
+                      type="button"
+                      class="titulo-texto editavel"
+                      class:placeholder={!item.nome.trim()}
+                      onclick={() => iniciarEdicaoCampo(item, "nome")}
+                      title="Clique para editar o título"
+                    >
+                      {item.nome.trim() || "Sem título"}
+                    </button>
+                  {:else}
+                    <h2 class="titulo-texto">{item.nome}</h2>
+                  {/if}
 
-                  <div class="direita">
-                    <span class="badge-pontos">{a.valor_pts} pts</span>
-                    <span class="badge-ling">
-                      {t?.tipo === "arquivo_submissao" ? "Submissão de arquivo" : lingLabel(a.linguagem)}
-                    </span>
-                    <span class="chevron" class:rotacionado={a.expandida} title="Expandir/Recolher">▼</span>
-                  </div>
-                </button>
-
-                {#if !bloqueada}
-                  <button
-                    type="button"
-                    class="btn-remover-linha"
-                    title="Remover da atividade (volta para o workspace)"
-                    onclick={() => removerAtividadeClick(i)}
-                    onkeydown={(e) => e.stopPropagation()}
-                  >
-                    ✕
-                  </button>
-                {/if}
-              </div>
-
-              <!-- Painel expandido com opções de pontuação e linguagem -->
-              {#if a.expandida}
-                <div class="painel-opcoes" draggable="false">
-                  <div class="campos-config">
-                    <label class="campo-pts">
-                      <span>Pontuação (pts)</span>
-                      <input
-                        type="number"
-                        min="0"
-                        bind:value={a.valor_pts}
-                        title="Valor em pontos desta questão"
-                        disabled={bloqueada}
-                      />
-                    </label>
-
-                    {#if t?.tipo === "arquivo_submissao"}
-                      <div class="campo-ling">
-                        <span>Tipo de resposta</span>
-                        <span class="badge-ling" style="display:inline-block;padding:0.45rem 0.7rem;">
-                          Submissão de arquivo (sem linguagem de programação)
-                        </span>
-                      </div>
-                    {:else}
-                      <label class="campo-ling">
-                        <span>Linguagem permitida</span>
-                        <select
-                          bind:value={a.linguagem}
-                          disabled={bloqueada}
-                        >
-                          <option value="python">Python</option>
-                          <option value="c">C</option>
-                          <option value="cpp">C++</option>
-                        </select>
-                      </label>
-                    {/if}
-                  </div>
-
-                  {#if !bloqueada}
-                    <div class="acoes-linha">
-                      <button
-                        type="button"
-                        class="peq vermelho"
-                        onclick={() => removerAtividadeClick(i)}
+                  {#if item.doBanco}
+                    <span
+                      class="icone-cadeado"
+                      title="Tarefa do banco de tarefas. Não pode ser editada aqui"
+                      aria-label="Tarefa do banco de tarefas. Não pode ser editada aqui"
+                      data-tooltip="Tarefa do banco de tarefas. Não pode ser editada aqui"
+                    >
+                      <svg
+                        width="15"
+                        height="15"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
                       >
-                        Remover da atividade
-                      </button>
-                      <span class="nota-retorno">A tarefa retornará ao workspace de opções</span>
-                    </div>
+                        <rect x="4" y="11" width="16" height="10" rx="2" />
+                        <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                      </svg>
+                    </span>
+                  {/if}
+
+                  <span class="separador-pipe" aria-hidden="true">|</span>
+
+                  {#if !item.doBanco && !bloqueada}
+                    <select
+                      class="select-inline-tipo"
+                      aria-label="Tipo da tarefa"
+                      value={item.tipo}
+                      onchange={(e) =>
+                        alterarTipoTarefa(
+                          item,
+                          e.currentTarget.value as TipoTarefaEditor,
+                        )}
+                    >
+                      <option value="programacao">Programação</option>
+                      <option value="arquivo_submissao">Submissão de arquivo</option>
+                    </select>
+                  {:else}
+                    <span class="tipo-texto">{rotuloTipoTarefa(item.tipo)}</span>
                   {/if}
                 </div>
-              {/if}
-            </div>
 
-            <!-- Linha indicadora de drop após o último item -->
-            {#if i === atributos.length - 1 && dropTargetIndex === atributos.length}
-              <div class="indicador-drop" role="presentation"></div>
-            {/if}
+                <div class="tarefa-meta">
+                  {#if item.tipo !== "arquivo_submissao"}
+                    {#if !bloqueada}
+                      <select
+                        class="select-meta"
+                        aria-label="Linguagem permitida"
+                        bind:value={item.linguagem}
+                      >
+                        <option value="python">Python</option>
+                        <option value="c">C</option>
+                        <option value="cpp">C++</option>
+                      </select>
+                    {:else}
+                      <span class="meta-texto">{labelLinguagem(item.linguagem)}</span>
+                    {/if}
+                  {/if}
+
+                  {#if !bloqueada}
+                    <label class="campo-pts-inline">
+                      <input
+                        type="number"
+                        class="input-pts"
+                        min="0"
+                        step="1"
+                        bind:value={item.valor_pts}
+                        aria-label="Pontos da tarefa"
+                      />
+                      <span>pts</span>
+                    </label>
+
+                    <button
+                      type="button"
+                      class="btn-remover"
+                      title="Remover tarefa da atividade"
+                      aria-label="Remover tarefa da atividade"
+                      onclick={() => removerTarefa(i)}
+                    >
+                      ✕
+                    </button>
+                  {:else}
+                    <span class="meta-texto">{item.valor_pts} pts</span>
+                  {/if}
+                </div>
+              </div>
+
+              <!-- Linha 2: ENUNCIADO -->
+              <div class="tarefa-enunciado-area">
+                {#if editandoEnunciado && !item.doBanco && !bloqueada}
+                  <textarea
+                    class="textarea-inline-enunciado"
+                    rows="5"
+                    bind:value={item.enunciado}
+                    placeholder="Escreva o enunciado da tarefa..."
+                    use:focar
+                    use:autoExpandir
+                    oninput={(e) => ajustarAlturaTextarea(e.currentTarget)}
+                    onblur={finalizarEdicaoCampo}
+                    onkeydown={(e) => {
+                      if (e.key === "Escape" || (e.key === "Enter" && (e.ctrlKey || e.metaKey))) {
+                        e.preventDefault();
+                        finalizarEdicaoCampo();
+                      }
+                    }}
+                  ></textarea>
+                {:else if !item.doBanco && !bloqueada}
+                  <button
+                    type="button"
+                    class="enunciado-texto editavel"
+                    class:placeholder={!item.enunciado.trim()}
+                    onclick={() => iniciarEdicaoCampo(item, "enunciado")}
+                    title="Clique para editar o enunciado"
+                  >
+                    {item.enunciado.trim() || "Clique para adicionar o enunciado..."}
+                  </button>
+                {:else}
+                  <p class="enunciado-texto">
+                    {item.enunciado.trim() || "Sem enunciado."}
+                  </p>
+                {/if}
+              </div>
+            </article>
           {/each}
         </div>
       {/if}
+    </section>
+  </div>
+{/if}
 
-      <input type="hidden" name="tarefas" value={atributosJSON} />
-    </fieldset>
-
-    <!-- Linha inferior: Workspace de tarefas importadas -->
-    {#if !bloqueada}
-    <div
-      class="workspace-container"
-      class:drop-alvo={dropOverWorkspace}
-      role="region"
-      aria-label="Workspace de tarefas"
-      ondragover={onDragOverWorkspaceZone}
-      ondragleave={onDragLeaveWorkspaceZone}
-      ondrop={onDropWorkspaceZone}
-    >
-      <div class="workspace-topo">
-        <div class="workspace-titulos">
-          <span class="workspace-label">Workspace de tarefas</span>
-          <span class="workspace-contagem">
-            ({workspaceTarefas.length} {workspaceTarefas.length === 1 ? "disponível" : "disponíveis"})
-          </span>
-        </div>
-        <span class="workspace-dica">
-          Clique em uma tarefa para ver opções ou arraste para a atividade acima.
-        </span>
-      </div>
-
-      <div class="workspace-trilha" role="list">
-        <!-- Botão (+) para abrir o modal de importação -->
-        <button
-          type="button"
-          class="card-adicionar"
-          onclick={abrirModal}
-          title="Importar tarefas do banco para o workspace"
-        >
-          <span class="mais-icone">+</span>
-          <span class="mais-texto">Importar tarefas</span>
-        </button>
-
-        <!-- Cards das tarefas importadas para o workspace -->
-        {#each workspaceTarefas as id (id)}
-          {@const t = tarefaDe(id)}
-          <div
-            class="card-tarefa"
-            role="listitem"
-            class:selecionado={cardSelecionadoId === id}
-            draggable="true"
-            ondragstart={(e) => onDragStartWorkspace(e, id)}
-            ondragend={onDragEnd}
-          >
-            <button
-              type="button"
-              class="card-corpo"
-              onclick={() => toggleCardWorkspace(id)}
-              ondblclick={() => addTarefaDoWorkspace(id)}
-              title="Clique para ver opções, duplo-clique para adicionar, ou arraste para a atividade"
-            >
-              <span class="card-puxador" title="Arraste para a atividade">⋮⋮</span>
-              <div class="card-info">
-                <span class="card-id">#{id}</span>
-                <strong class="card-nome">{t ? t.nome : `Tarefa #${id}`}</strong>
-              </div>
-            </button>
-
-            <!-- Ao clicar na tarefa do workspace, mostra a opção de removê-la e click & add -->
-            {#if cardSelecionadoId === id}
-              <div class="card-acoes" draggable="false">
-                <button
-                  type="button"
-                  class="btn-card-add"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    addTarefaDoWorkspace(id);
-                  }}
-                  onkeydown={(e) => e.stopPropagation()}
-                  title="Adicionar à atividade"
-                >
-                  + Adicionar
-                </button>
-                <button
-                  type="button"
-                  class="btn-card-del"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    removerDoWorkspaceClick(id);
-                  }}
-                  onkeydown={(e) => e.stopPropagation()}
-                  title="Remover do workspace"
-                >
-                  Remover
-                </button>
-              </div>
-            {/if}
-          </div>
-        {:else}
-          <div class="workspace-vazio">
-            <span>Nenhuma tarefa no workspace. Pressione <strong>(+) Importar tarefas</strong> para buscar no banco.</span>
-          </div>
-        {/each}
-      </div>
-    </div>
-    {/if}
-
-    {#if !bloqueada}
-      <button class="btn-submeter" type="submit" disabled={atributos.length === 0}>
-        Salvar atividade
-      </button>
-    {/if}
-  </form>
-  {/if}
-</section>
-
-<!-- Modal de Importação de Tarefas -->
-{#if modalAberto}
+<!-- Modal: Adicionar tarefa existente -->
+{#if modalExistenteAberto}
   <div
     class="modal-backdrop"
     role="presentation"
     onclick={(e) => {
-      if (e.target === e.currentTarget) fecharModal();
+      if (e.target === e.currentTarget) fecharModalExistente();
     }}
   >
     <div
       class="modal-janela"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="modal-titulo"
+      aria-labelledby="modal-existente-titulo"
     >
       <div class="modal-cabecalho">
-        <h3 id="modal-titulo">Importar tarefas do banco</h3>
+        <h3 id="modal-existente-titulo">Adicionar tarefa existente</h3>
         <button
           type="button"
-          class="btn-fechar-modal"
-          onclick={fecharModal}
-          aria-label="Fechar janela"
+          class="btn-fechar"
+          onclick={fecharModalExistente}
+          aria-label="Fechar"
         >
           ✕
         </button>
       </div>
 
-      <!-- Barra de Busca -->
-      <div class="modal-busca">
-        <input
-          type="search"
-          placeholder="Buscar por nome ou ID..."
-          bind:value={buscaModal}
-          oninput={() => {
-            paginaModal = 1;
-          }}
-        />
-      </div>
+      <input
+        type="search"
+        placeholder="Buscar por nome ou ID..."
+        bind:value={buscaModal}
+        oninput={() => {
+          paginaModal = 1;
+        }}
+      />
 
-      <!-- Controles de Múltipla Seleção -->
-      <div class="modal-barra-selecao">
-        <div class="modal-contadores">
-          <span>{tarefasFiltradas.length} encontrada{tarefasFiltradas.length === 1 ? "" : "s"}</span>
-          {#if selecionadasModal.length > 0}
-            <span class="badge-selecionadas">
-              {selecionadasModal.length} selecionada{selecionadasModal.length === 1 ? "" : "s"}
-            </span>
-          {/if}
-        </div>
-        <div class="modal-botoes-atalho">
-          <button type="button" class="btn-atalho" onclick={selecionarTodasPagina}>
-            Selecionar página
-          </button>
-          {#if selecionadasModal.length > 0}
-            <button type="button" class="btn-atalho" onclick={desmarcarTodasModal}>
-              Desmarcar todas
-            </button>
-          {/if}
-        </div>
-      </div>
-
-      <!-- Lista Paginada -->
       <div class="modal-lista">
         {#each paginacao.itens as t (t.id)}
-          {@const jaNoWorkspace = workspaceTarefas.includes(t.id)}
-          {@const jaNaAtividade = atributos.some((a) => a.tarefa_id === t.id)}
-          {@const jaImportada = jaNoWorkspace || jaNaAtividade}
-          {@const estaSelecionada = selecionadasModal.includes(t.id)}
-
+          {@const jaNaAtividade = itens.some((item) => item.tarefa_id === t.id)}
+          {@const marcada = selecionadasModal.includes(t.id)}
           <label
             class="modal-item"
-            class:item-selecionado={estaSelecionada}
-            class:item-bloqueado={jaImportada}
+            class:selecionado={marcada}
+            class:desabilitado={jaNaAtividade}
           >
             <input
               type="checkbox"
-              checked={estaSelecionada}
-              disabled={jaImportada}
+              checked={marcada}
+              disabled={jaNaAtividade}
               onchange={() => toggleSelecaoModal(t.id)}
             />
-            <span class="item-id">#{t.id}</span>
-            <span class="item-nome">{t.nome}</span>
+            <span class="modal-item-nome">{t.nome}</span>
+            <span class="modal-item-tipo">{rotuloTipoTarefa(t.tipo)}</span>
             {#if jaNaAtividade}
-              <span class="badge-status na-atividade">Na atividade</span>
-            {:else if jaNoWorkspace}
-              <span class="badge-status no-workspace">No workspace</span>
+              <span class="modal-item-status">Já adicionada</span>
             {/if}
           </label>
         {:else}
-          <p class="modal-vazio">Nenhuma tarefa encontrada para a busca realizada.</p>
+          <p class="dica">Nenhuma tarefa encontrada.</p>
         {/each}
       </div>
 
-      <!-- Paginação -->
       {#if paginacao.totalPaginas > 1}
         <div class="modal-paginacao">
           <button
             type="button"
-            class="peq"
+            class="btn-secundario-sm"
             disabled={paginacao.paginaAtual <= 1}
-            onclick={() => {
-              paginaModal = paginacao.paginaAtual - 1;
-            }}
+            onclick={() => (paginaModal = paginacao.paginaAtual - 1)}
           >
             ← Anterior
           </button>
-          <span class="texto-paginacao">
+          <span class="meta">
             Página {paginacao.paginaAtual} de {paginacao.totalPaginas}
           </span>
           <button
             type="button"
-            class="peq"
+            class="btn-secundario-sm"
             disabled={paginacao.paginaAtual >= paginacao.totalPaginas}
-            onclick={() => {
-              paginaModal = paginacao.paginaAtual + 1;
-            }}
+            onclick={() => (paginaModal = paginacao.paginaAtual + 1)}
           >
             Próxima →
           </button>
         </div>
       {/if}
 
-      <!-- Rodapé do Modal -->
       <div class="modal-rodape">
-        <button type="button" class="peq" onclick={fecharModal}>
+        <button
+          type="button"
+          class="btn-secundario"
+          onclick={fecharModalExistente}
+        >
           Cancelar
         </button>
         <button
           type="button"
-          class="peq azul"
+          class="nova"
           disabled={selecionadasModal.length === 0}
-          onclick={confirmarImportacao}
+          onclick={confirmarAdicionarExistentes}
         >
-          Confirmar ({selecionadasModal.length})
+          Adicionar{selecionadasModal.length > 0 ? ` (${selecionadasModal.length})` : ""}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Popup de confirmação para ações que perdem progresso -->
+{#if modalConfirmacao}
+  <div
+    class="modal-backdrop"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) modalConfirmacao = null;
+    }}
+  >
+    <div
+      class="modal-janela modal-confirmacao"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="modal-confirmacao-titulo"
+      aria-describedby="modal-confirmacao-msg"
+    >
+      <div class="modal-cabecalho">
+        <h3 id="modal-confirmacao-titulo">{modalConfirmacao.titulo}</h3>
+        <button
+          type="button"
+          class="btn-fechar"
+          onclick={() => (modalConfirmacao = null)}
+          aria-label="Fechar"
+        >
+          ✕
+        </button>
+      </div>
+
+      <p id="modal-confirmacao-msg" class="modal-confirmacao-msg">
+        {modalConfirmacao.mensagem}
+      </p>
+
+      <div class="modal-rodape">
+        <button
+          type="button"
+          class="btn-secundario"
+          onclick={() => (modalConfirmacao = null)}
+        >
+          Voltar
+        </button>
+        <button
+          type="button"
+          class={modalConfirmacao.perigo ? "btn-perigo-modal" : "nova"}
+          onclick={() => modalConfirmacao?.aoConfirmar()}
+        >
+          {modalConfirmacao.textoConfirmar}
         </button>
       </div>
     </div>
@@ -764,765 +1030,781 @@
 {/if}
 
 <style>
-  .cabeca {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    flex-wrap: wrap;
+  .editor-atividade {
+    display: grid;
+    grid-template-columns: 280px minmax(0, 1fr);
+    gap: 1.5rem;
+    align-items: start;
   }
-  .cabeca h2 {
-    margin: 0;
+
+  /* ---- Sidebar esquerda ---- */
+  .sidebar {
+    min-width: 0;
   }
-  .titulo-area {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-    flex-wrap: wrap;
-  }
-  .acoes {
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    flex-wrap: wrap;
-  }
-  .acoes form {
-    display: contents;
-  }
-  .link {
-    color: var(--seno-blue-600);
-    text-decoration: none;
-    font-size: 0.88rem;
-  }
-  .confirma {
-    align-items: center;
-    gap: 0.35rem;
-    color: var(--seno-red);
-    font-size: 0.83rem;
-  }
-  .badge-bloqueada {
-    font-size: 0.76rem;
-    font-weight: 600;
-    padding: 0.18rem 0.55rem;
-    border-radius: 999px;
-    background: var(--seno-amber-100, #fef3c7);
-    color: var(--seno-amber-900, #92400e);
-    border: 1px solid var(--seno-amber-300, #fcd34d);
-  }
-  .aviso-bloqueio {
-    background: var(--seno-amber-50, #fffbeb);
-    color: var(--seno-amber-900, #92400e);
-    border: 1px solid var(--seno-amber-300, #fcd34d);
-    padding: 0.75rem 1rem;
-    border-radius: var(--raio-md);
-    margin: 0;
-  }
-  .nova-atividade {
-    width: 100%;
+
+  .sidebar-fixa {
+    position: sticky;
+    top: 5.25rem;
     display: flex;
     flex-direction: column;
-    gap: 0.8rem;
-  }
-  .cartao {
+    gap: 1.5rem;
     background: var(--seno-white);
-    border: 1px solid var(--seno-gray-300);
+    border: 1px solid var(--seno-line);
     border-radius: var(--raio-lg);
-    padding: 1.5rem;
+    padding: 1.25rem;
+  }
+
+  .bloco-titulo {
     display: flex;
     flex-direction: column;
-    gap: 1.25rem;
+    gap: 0.45rem;
   }
-  .cartao-cabecalho {
+
+  .titulo-linha {
     display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.6rem;
   }
-  .cartao h2 {
+
+  .titulo-wrap {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .titulo-sidebar {
     margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    font-family: inherit;
+    font-size: 1.35rem;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--seno-blue-900);
+    text-align: left;
+    word-break: break-word;
   }
-  .campo-nome {
+
+  .titulo-sidebar.editavel {
+    cursor: text;
+    border-radius: var(--raio-sm);
+    transition: color 0.12s;
+  }
+
+  .titulo-sidebar.editavel:hover {
+    color: var(--seno-blue-600);
+  }
+
+  .input-titulo-sidebar {
+    width: 100%;
+    padding: 0.2rem 0.35rem;
+    margin: -0.2rem -0.35rem;
+    font-size: 1.35rem;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--seno-blue-900);
+    background: var(--seno-white);
+    min-height: auto;
+  }
+
+  .status-salvamento {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.28rem;
+    font-size: 0.76rem;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
+    margin-top: 0.35rem;
+  }
+
+  .status-salvamento.salvo {
+    color: var(--seno-green);
+  }
+
+  .status-salvamento.nao-salvo {
+    color: var(--seno-amber);
+  }
+
+  .pontuacao-maxima {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: 0.9rem;
+    color: var(--seno-gray-700);
+  }
+
+  .rotulo-ptos {
+    color: var(--seno-gray-500);
+  }
+
+  .valor-ptos {
+    font-weight: 600;
+    color: var(--seno-gray-900);
+    text-align: right;
+  }
+
+  .nota-bloqueio {
+    margin: 0.2rem 0 0;
+    font-size: 0.8rem;
+    font-weight: 500;
+    color: var(--seno-amber);
+  }
+
+  /* Lista de tarefas na sidebar */
+  .sidebar-tarefas {
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
   }
-  .campo-nome span {
-    font-size: 0.84rem;
-    font-weight: 600;
-    color: var(--seno-gray-700);
+
+  .sidebar-vazio {
+    margin: 0;
+    font-size: 0.86rem;
+    color: var(--seno-gray-500);
   }
 
-  /* Seção de Tarefas da Atividade */
-  .secao-atividade {
-    border: 1px solid var(--seno-gray-200);
-    border-radius: var(--raio-lg);
-    padding: 1rem;
+  .sidebar-item {
     display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-    background: var(--seno-gray-50);
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.35rem 0.4rem;
+    margin: 0 -0.4rem;
+    border-radius: var(--raio-sm);
+    transition: background-color 0.12s, opacity 0.12s;
   }
-  legend {
+
+  .sidebar-item:hover {
+    background: rgba(15, 23, 42, 0.04);
+  }
+
+  .sidebar-item.arrastavel {
+    cursor: grab;
+  }
+
+  .sidebar-item.arrastavel:active {
+    cursor: grabbing;
+  }
+
+  .sidebar-item.arrastando {
+    opacity: 0.4;
+  }
+
+  .puxador {
+    color: var(--seno-gray-300);
+    font-size: 0.85rem;
+    line-height: 1;
+    user-select: none;
+    flex-shrink: 0;
+    transition: color 0.12s;
+  }
+
+  .sidebar-item:hover .puxador {
+    color: var(--seno-gray-500);
+  }
+
+  .sidebar-item-btn {
+    display: flex;
+    align-items: baseline;
+    gap: 0.35rem;
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    font-family: inherit;
     font-size: 0.88rem;
-    font-weight: 600;
-    color: var(--seno-gray-900);
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    padding: 0 0.3rem;
-  }
-  .badge-total {
-    color: var(--seno-blue-700);
-    font-size: 0.82rem;
-    font-weight: 600;
-  }
-
-  .zona-vazia {
-    padding: 2.2rem 1rem;
-    text-align: center;
-    border: 2px dashed var(--seno-gray-300);
-    border-radius: var(--raio-md);
-    background: var(--seno-white);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.4rem;
     color: var(--seno-gray-700);
-    transition: all 0.15s ease;
-  }
-  .zona-vazia.drop-ativo {
-    border-color: var(--seno-blue-500);
-    background: var(--seno-blue-100);
-  }
-  .icone-alvo {
-    font-size: 1.6rem;
+    text-align: left;
+    cursor: pointer;
   }
 
-  .lista-tarefas {
-    display: flex;
-    flex-direction: column;
-    gap: 0.45rem;
+  .sidebar-item-btn:hover {
+    color: var(--seno-blue-700);
+  }
+
+  .sidebar-ordem {
+    color: var(--seno-gray-500);
+    font-size: 0.8rem;
+    flex-shrink: 0;
+  }
+
+  .sidebar-nome {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sidebar-pts {
+    font-size: 0.78rem;
+    color: var(--seno-gray-500);
+    flex-shrink: 0;
   }
 
   .indicador-drop {
-    height: 4px;
+    height: 2px;
     background: var(--seno-blue-500);
     border-radius: var(--raio-pill);
-    box-shadow: 0 0 8px rgba(47, 128, 237, 0.6);
-    margin: 2px 0;
-    pointer-events: none;
+    margin: 0.1rem 0;
   }
 
-  .tarefa-item {
-    background: var(--seno-white);
-    border: 1px solid var(--seno-gray-300);
-    border-radius: var(--raio-md);
-    overflow: hidden;
-    transition: box-shadow 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
-    animation: expandirParaLinha 0.22s ease-out;
-  }
-  @keyframes expandirParaLinha {
-    from {
-      opacity: 0.6;
-      transform: scaleY(0.75);
-    }
-    to {
-      opacity: 1;
-      transform: scaleY(1);
-    }
-  }
-  .tarefa-item:hover {
-    border-color: var(--seno-blue-400);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
-  }
-  .tarefa-item.expandida {
-    border-color: var(--seno-blue-500);
-    box-shadow: 0 2px 8px rgba(47, 128, 237, 0.12);
-  }
-
-  .tarefa-linha-container {
+  /* Ações da sidebar */
+  .sidebar-acoes {
     display: flex;
-    align-items: center;
-    width: 100%;
-    padding-right: 0.4rem;
-  }
-
-  .tarefa-linha-clicavel {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0.65rem 0.85rem;
-    cursor: pointer;
-    user-select: none;
-    gap: 0.8rem;
-    background: transparent;
-    border: none;
-    flex: 1;
-    min-width: 0;
-    text-align: left;
-    font-family: inherit;
-    color: inherit;
-  }
-  .tarefa-linha-clicavel:hover {
-    background: var(--seno-gray-50);
-  }
-  .esquerda {
-    display: flex;
-    align-items: center;
+    flex-direction: column;
     gap: 0.6rem;
-    min-width: 0;
-  }
-  .puxador {
-    color: var(--seno-gray-400);
-    font-size: 1rem;
-    cursor: grab;
-    line-height: 1;
-    letter-spacing: -2px;
-  }
-  .puxador:active {
-    cursor: grabbing;
-  }
-  .ordem-numero {
-    font-weight: 700;
-    font-size: 0.9rem;
-    color: var(--seno-blue-700);
-    background: var(--seno-blue-100);
-    padding: 0.15rem 0.45rem;
-    border-radius: var(--raio-sm);
-    min-width: 2rem;
-    text-align: center;
-  }
-  .identidade-tarefa {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-  .nome-tarefa {
-    font-weight: 600;
-    font-size: 0.92rem;
-    color: var(--seno-gray-900);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .id-subtexto {
-    font-size: 0.74rem;
-    color: var(--seno-gray-500);
   }
 
-  .direita {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-shrink: 0;
-  }
-  .badge-pontos {
-    font-size: 0.78rem;
-    font-weight: 600;
-    background: var(--seno-gray-100);
-    color: var(--seno-gray-700);
-    padding: 0.2rem 0.5rem;
-    border-radius: var(--raio-pill);
-    border: 1px solid var(--seno-gray-200);
-  }
-  .badge-ling {
-    font-size: 0.78rem;
-    font-weight: 600;
-    background: var(--seno-blue-100);
-    color: var(--seno-blue-800);
-    padding: 0.2rem 0.5rem;
-    border-radius: var(--raio-pill);
-    text-transform: uppercase;
-  }
-  .chevron {
-    font-size: 0.65rem;
-    color: var(--seno-gray-500);
-    transition: transform 0.2s ease;
-    margin-left: 0.2rem;
-  }
-  .chevron.rotacionado {
-    transform: rotate(180deg);
-  }
-  .btn-remover-linha {
-    background: transparent;
-    border: none;
-    color: var(--seno-gray-500);
-    font-size: 0.95rem;
-    cursor: pointer;
-    padding: 0.2rem 0.4rem;
-    border-radius: var(--raio-sm);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .btn-remover-linha:hover {
-    background: var(--seno-red-50);
-    color: var(--seno-red);
-  }
-
-  /* Painel de Opções Expandido */
-  .painel-opcoes {
-    border-top: 1px solid var(--seno-gray-200);
-    background: var(--seno-gray-50);
-    padding: 0.85rem 1rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-  }
-  .campos-config {
-    display: flex;
-    gap: 1rem;
-    flex-wrap: wrap;
-  }
-  .campo-pts,
-  .campo-ling {
-    display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
-    flex: 1;
-    min-width: 140px;
-  }
-  .campo-pts span,
-  .campo-ling span {
-    font-size: 0.78rem;
-    font-weight: 600;
-    color: var(--seno-gray-700);
-  }
-  .campo-pts input,
-  .campo-ling select {
-    background: var(--seno-white);
-    border: 1px solid var(--seno-gray-300);
-    border-radius: var(--raio-sm);
-    padding: 0.45rem 0.6rem;
-    font-size: 0.88rem;
-  }
-  .acoes-linha {
-    display: flex;
-    align-items: center;
-    gap: 0.8rem;
-  }
-  .nota-retorno {
-    font-size: 0.78rem;
-    color: var(--seno-gray-500);
-  }
-
-  /* Linha inferior: Workspace de Tarefas */
-  .workspace-container {
-    background: var(--seno-white);
-    border: 1px solid var(--seno-gray-300);
-    border-radius: var(--raio-lg);
-    padding: 1rem 1.25rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-    transition: all 0.15s ease;
-  }
-  .workspace-container.drop-alvo {
-    border-color: var(--seno-blue-500);
-    background: var(--seno-blue-100);
-  }
-  .workspace-topo {
-    display: flex;
-    flex-direction: column;
-    gap: 0.15rem;
-  }
-  .workspace-titulos {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-  }
-  .workspace-label {
-    font-weight: 600;
-    font-size: 0.95rem;
-    color: var(--seno-blue-900);
-  }
-  .workspace-contagem {
-    font-size: 0.82rem;
-    color: var(--seno-gray-500);
-  }
-  .workspace-dica {
-    font-size: 0.78rem;
-    color: var(--seno-gray-500);
-  }
-
-  .workspace-trilha {
-    display: flex;
-    gap: 0.65rem;
-    overflow-x: auto;
-    padding-bottom: 0.4rem;
-    align-items: stretch;
-  }
-  .workspace-trilha::-webkit-scrollbar {
-    height: 6px;
-  }
-  .workspace-trilha::-webkit-scrollbar-thumb {
-    background: var(--seno-gray-300);
-    border-radius: var(--raio-pill);
-  }
-
-  .card-adicionar {
-    min-width: 130px;
-    background: var(--seno-blue-100);
-    border: 2px dashed var(--seno-blue-400);
-    border-radius: var(--raio-md);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 0.75rem 0.5rem;
-    gap: 0.3rem;
-    cursor: pointer;
-    color: var(--seno-blue-700);
-    transition: all 0.15s ease;
-    flex-shrink: 0;
-  }
-  .card-adicionar:hover {
-    background: var(--seno-blue-200);
-    border-color: var(--seno-blue-600);
-  }
-  .mais-icone {
-    font-size: 1.4rem;
-    font-weight: bold;
-    line-height: 1;
-  }
-  .mais-texto {
-    font-size: 0.78rem;
-    font-weight: 600;
-  }
-
-  .card-tarefa {
-    min-width: 170px;
-    max-width: 220px;
-    background: var(--seno-white);
-    border: 1px solid var(--seno-gray-300);
-    border-radius: var(--raio-md);
-    padding: 0.65rem 0.75rem;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    gap: 0.5rem;
-    cursor: pointer;
-    user-select: none;
-    flex-shrink: 0;
-    transition: all 0.15s ease;
-  }
-  .card-tarefa:hover {
-    border-color: var(--seno-blue-500);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.05);
-  }
-  .card-tarefa.selecionado {
-    border-color: var(--seno-blue-600);
-    box-shadow: 0 0 0 2px var(--seno-blue-200);
-    background: var(--seno-blue-100);
-  }
-  .card-corpo {
-    display: flex;
-    align-items: flex-start;
-    gap: 0.4rem;
-    background: transparent;
-    border: none;
-    padding: 0;
+  .btn-salvar {
     width: 100%;
-    text-align: left;
-    font-family: inherit;
-    cursor: pointer;
-    color: inherit;
-  }
-  .card-puxador {
-    color: var(--seno-gray-400);
-    font-size: 0.9rem;
-    cursor: grab;
-    line-height: 1.2;
-    letter-spacing: -2px;
-  }
-  .card-info {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-  .card-id {
-    font-size: 0.72rem;
-    color: var(--seno-gray-500);
-  }
-  .card-nome {
-    font-size: 0.85rem;
-    color: var(--seno-gray-900);
-    line-height: 1.25;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    padding: 0.55rem 1rem;
   }
 
-  .card-acoes {
-    display: flex;
-    gap: 0.35rem;
-    margin-top: 0.2rem;
-  }
-  .btn-card-add {
-    flex: 1;
-    background: var(--seno-blue-600);
-    color: var(--seno-white);
-    border: none;
-    border-radius: var(--raio-sm);
-    font-size: 0.72rem;
-    font-weight: 600;
-    padding: 0.3rem 0.4rem;
-    cursor: pointer;
-  }
-  .btn-card-add:hover {
-    background: var(--seno-blue-700);
-  }
-  .btn-card-del {
-    background: var(--seno-red-50);
-    color: var(--seno-red-700);
-    border: 1px solid var(--seno-red-200);
-    border-radius: var(--raio-sm);
-    font-size: 0.72rem;
-    font-weight: 600;
-    padding: 0.3rem 0.4rem;
-    cursor: pointer;
-  }
-  .btn-card-del:hover {
-    background: var(--seno-red);
-    color: var(--seno-white);
-  }
-
-  .workspace-vazio {
-    display: flex;
-    align-items: center;
-    padding: 0.6rem 1rem;
-    color: var(--seno-gray-500);
-    font-size: 0.82rem;
-  }
-
-  .btn-submeter {
-    background: var(--seno-blue-600);
-    color: var(--seno-white);
-    border: none;
-    border-radius: var(--raio-md);
-    padding: 0.75rem;
-    font-weight: 600;
-    font-size: 0.95rem;
-    cursor: pointer;
-    transition: background 0.15s ease;
-  }
-  .btn-submeter:hover:not(:disabled) {
-    background: var(--seno-blue-700);
-  }
-  .btn-submeter:disabled {
+  .btn-salvar:disabled {
     opacity: 0.55;
     cursor: not-allowed;
   }
 
-  /* Modal de Importação */
-  .modal-backdrop {
-    position: fixed;
-    top: 0;
-    left: 0;
-    width: 100vw;
-    height: 100vh;
-    background: rgba(13, 37, 74, 0.45);
-    backdrop-filter: blur(2px);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 1000;
-    padding: 1rem;
-  }
-  .modal-janela {
-    background: var(--seno-white);
-    border-radius: var(--raio-lg);
-    box-shadow: var(--sombra-flutuante);
+  .btn-cancelar-sidebar {
     width: 100%;
-    max-width: 580px;
-    max-height: 85vh;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    border: 1px solid var(--seno-gray-200);
+    padding: 0.5rem 1rem;
   }
-  .modal-cabecalho {
+
+  .btn-cancelar-sidebar:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .acoes-secundarias {
     display: flex;
-    justify-content: space-between;
     align-items: center;
-    padding: 1rem 1.25rem;
-    border-bottom: 1px solid var(--seno-gray-200);
+    gap: 1rem;
+    flex-wrap: wrap;
+    padding-top: 0.25rem;
   }
-  .modal-cabecalho h3 {
-    margin: 0;
-    font-size: 1.15rem;
-    color: var(--seno-blue-900);
-  }
-  .btn-fechar-modal {
-    background: transparent;
+
+  .acao-texto {
+    padding: 0;
     border: none;
-    font-size: 1.1rem;
+    background: transparent;
+    font-family: inherit;
+    font-size: 0.84rem;
+    font-weight: 500;
     color: var(--seno-gray-500);
     cursor: pointer;
-    padding: 0.2rem 0.4rem;
+  }
+
+  .acao-texto:hover {
+    color: var(--seno-gray-900);
+    text-decoration: underline;
+  }
+
+  .acao-texto.perigo {
+    color: var(--seno-red);
+  }
+
+  /* ---- Área principal ---- */
+  .principal {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2rem;
+    background: var(--seno-white);
+    border: 1px solid var(--seno-line);
+    border-radius: var(--raio-lg);
+    padding: 1.5rem;
+  }
+
+  .barra-topo-lista {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+  }
+
+  .btn-secundario {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--seno-white);
+    color: var(--seno-gray-700);
+    border: 1px solid var(--seno-gray-300);
+    border-radius: var(--raio-md);
+    padding: 0.45rem 0.9rem;
+    font-family: inherit;
+    font-size: 0.9rem;
+    font-weight: 500;
+    line-height: 1.4;
+    cursor: pointer;
+    transition:
+      background-color 0.12s,
+      border-color 0.12s;
+  }
+
+  .btn-secundario:hover {
+    background: var(--seno-gray-50);
+    border-color: var(--seno-gray-500);
+  }
+
+  .btn-secundario-sm {
+    background: var(--seno-white);
+    color: var(--seno-gray-700);
+    border: 1px solid var(--seno-gray-300);
+    border-radius: var(--raio-md);
+    padding: 0.3rem 0.7rem;
+    font-family: inherit;
+    font-size: 0.82rem;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .btn-secundario-sm:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .lista-vazia {
+    padding: 2.5rem 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  .vazio-titulo {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: var(--seno-gray-700);
+  }
+
+  /* Lista de tarefas (sem containers, separadas por espaçamento) */
+  .lista-tarefas {
+    display: flex;
+    flex-direction: column;
+    gap: 2.75rem;
+  }
+
+  .tarefa-bloco {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    scroll-margin-top: 5.5rem;
+    padding: 0.6rem 0.85rem;
+    margin: -0.6rem -0.85rem;
+    border-radius: var(--raio-md);
+  }
+
+  .tarefa-bloco.destacada {
+    animation: destacar-tarefa 1.5s ease-out;
+  }
+
+  @keyframes destacar-tarefa {
+    0% {
+      background: var(--seno-blue-100);
+    }
+    40% {
+      background: var(--seno-blue-100);
+    }
+    100% {
+      background: transparent;
+    }
+  }
+
+  .tarefa-cabecalho {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+
+  .tarefa-titulo-grupo {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+    min-width: 0;
+    flex: 1 1 280px;
+  }
+
+  .titulo-texto {
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    font-family: inherit;
+    font-size: 1.12rem;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--seno-gray-900);
+    text-align: left;
+    word-break: break-word;
+  }
+
+  .titulo-texto.editavel {
+    cursor: text;
+    border-radius: var(--raio-sm);
+    transition: color 0.12s;
+  }
+
+  .titulo-texto.editavel:hover {
+    color: var(--seno-blue-700);
+  }
+
+  .titulo-texto.placeholder {
+    color: var(--seno-gray-500);
+    font-weight: 500;
+  }
+
+  .input-inline-titulo {
+    font-size: 1.12rem;
+    font-weight: 600;
+    line-height: 1.3;
+    padding: 0.2rem 0.45rem;
+    min-height: auto;
+    min-width: 14rem;
+    flex: 1 1 14rem;
+    max-width: 28rem;
+  }
+
+  .separador-pipe {
+    color: var(--seno-gray-300);
+    user-select: none;
+  }
+
+  .tipo-texto {
+    font-size: 0.86rem;
+    font-weight: 500;
+    color: var(--seno-gray-500);
+    white-space: nowrap;
+  }
+
+  .select-inline-tipo {
+    padding: 0.15rem 0.4rem;
+    min-height: auto;
+    font-size: 0.86rem;
+    font-weight: 500;
+    color: var(--seno-gray-700);
+    background: transparent;
+    border-color: transparent;
+    border-radius: var(--raio-sm);
+    cursor: pointer;
+  }
+
+  .select-inline-tipo:hover,
+  .select-inline-tipo:focus {
+    background: var(--seno-white);
+    border-color: var(--seno-gray-300);
+  }
+
+  /* Ícone de cadeado com tooltip */
+  .icone-cadeado {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--seno-gray-500);
+    cursor: help;
+    flex-shrink: 0;
+  }
+
+  .icone-cadeado::after {
+    content: attr(data-tooltip);
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 0.35rem 0.6rem;
+    background: var(--seno-gray-900);
+    color: var(--seno-white);
+    font-size: 0.76rem;
+    font-weight: 500;
+    line-height: 1.35;
+    white-space: nowrap;
+    border-radius: var(--raio-sm);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+    z-index: 30;
+  }
+
+  .icone-cadeado:hover::after,
+  .icone-cadeado:focus-visible::after {
+    opacity: 1;
+  }
+
+  /* Controles sutis de pontuação, linguagem e remoção */
+  .tarefa-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-shrink: 0;
+  }
+
+  .select-meta {
+    padding: 0.18rem 0.45rem;
+    min-height: auto;
+    font-size: 0.82rem;
+    color: var(--seno-gray-700);
+    background: transparent;
+    border-color: transparent;
+    border-radius: var(--raio-sm);
+    cursor: pointer;
+  }
+
+  .select-meta:hover,
+  .select-meta:focus {
+    background: var(--seno-white);
+    border-color: var(--seno-gray-300);
+  }
+
+  .campo-pts-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.82rem;
+    color: var(--seno-gray-500);
+  }
+
+  .input-pts {
+    width: 3.6rem;
+    padding: 0.18rem 0.35rem;
+    min-height: auto;
+    font-size: 0.84rem;
+    text-align: right;
+    background: transparent;
+    border-color: transparent;
     border-radius: var(--raio-sm);
   }
-  .btn-fechar-modal:hover {
-    background: var(--seno-gray-100);
+
+  .input-pts:hover,
+  .input-pts:focus {
+    background: var(--seno-white);
+    border-color: var(--seno-gray-300);
+  }
+
+  .meta-texto {
+    font-size: 0.84rem;
+    color: var(--seno-gray-500);
+  }
+
+  .btn-remover {
+    padding: 0.15rem 0.35rem;
+    border: none;
+    background: transparent;
+    color: var(--seno-gray-500);
+    font-size: 0.85rem;
+    border-radius: var(--raio-sm);
+    cursor: pointer;
+    line-height: 1;
+  }
+
+  .btn-remover:hover {
+    color: var(--seno-red);
+    background: var(--seno-red-50);
+  }
+
+  /* Enunciado */
+  .tarefa-enunciado-area {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .enunciado-texto {
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    font-family: inherit;
+    font-size: 0.95rem;
+    line-height: 1.6;
+    color: var(--seno-gray-700);
+    white-space: pre-wrap;
+    word-break: break-word;
+    text-align: left;
+  }
+
+  .enunciado-texto.editavel {
+    cursor: text;
+    border-radius: var(--raio-sm);
+    transition: color 0.12s;
+  }
+
+  .enunciado-texto.editavel:hover {
     color: var(--seno-gray-900);
   }
 
-  .modal-busca {
-    padding: 0.75rem 1.25rem 0.5rem;
-  }
-  .modal-busca input {
-    width: 100%;
-    padding: 0.55rem 0.75rem;
-    border: 1px solid var(--seno-gray-300);
-    border-radius: var(--raio-md);
-    font-size: 0.9rem;
-    background: var(--seno-gray-50);
-  }
-  .modal-busca input:focus {
-    background: var(--seno-white);
+  .enunciado-texto.placeholder {
+    color: var(--seno-gray-500);
+    font-style: italic;
   }
 
-  .modal-barra-selecao {
+  .textarea-inline-enunciado {
+    width: 100%;
+    font-size: 0.95rem;
+    line-height: 1.6;
+    min-height: calc(5 * 1.6em + 1.1rem);
+    overflow-y: hidden;
+    resize: none;
+  }
+
+  /* ---- Modal de adicionar tarefa existente ---- */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    z-index: 60;
+  }
+
+  .modal-janela {
+    width: 100%;
+    max-width: 34rem;
+    max-height: 85vh;
+    background: var(--seno-white);
+    border: 1px solid var(--seno-gray-200);
+    border-radius: var(--raio-lg);
+    padding: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    box-shadow: 0 18px 40px rgba(15, 23, 42, 0.2);
+  }
+
+  .modal-cabecalho {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0.4rem 1.25rem 0.6rem;
-    font-size: 0.8rem;
-    color: var(--seno-gray-500);
+    gap: 0.75rem;
   }
-  .modal-contadores {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
+
+  .modal-cabecalho h3 {
+    margin: 0;
   }
-  .badge-selecionadas {
-    background: var(--seno-blue-100);
-    color: var(--seno-blue-800);
-    font-weight: 600;
-    padding: 0.15rem 0.4rem;
-    border-radius: var(--raio-pill);
-  }
-  .modal-botoes-atalho {
-    display: flex;
-    gap: 0.5rem;
-  }
-  .btn-atalho {
+
+  .btn-fechar {
     background: transparent;
     border: none;
-    color: var(--seno-blue-700);
-    font-size: 0.78rem;
+    color: var(--seno-gray-500);
+    font-size: 1rem;
     cursor: pointer;
-    padding: 0;
-    text-decoration: underline;
-  }
-  .btn-atalho:hover {
-    color: var(--seno-blue-900);
+    padding: 0.2rem 0.4rem;
   }
 
   .modal-lista {
-    padding: 0.25rem 1.25rem;
     display: flex;
     flex-direction: column;
-    gap: 0.4rem;
+    gap: 0.35rem;
     overflow-y: auto;
-    max-height: 320px;
+    max-height: 22rem;
   }
+
   .modal-item {
     display: flex;
     align-items: center;
     gap: 0.65rem;
-    padding: 0.55rem 0.75rem;
-    border: 1px solid var(--seno-gray-200);
+    padding: 0.55rem 0.7rem;
     border-radius: var(--raio-md);
-    background: var(--seno-white);
     cursor: pointer;
-    transition: background 0.1s ease, border-color 0.1s ease;
-  }
-  .modal-item:hover:not(.item-bloqueado) {
-    background: var(--seno-gray-50);
-    border-color: var(--seno-blue-400);
-  }
-  .modal-item.item-selecionado {
-    background: var(--seno-blue-100);
-    border-color: var(--seno-blue-500);
-  }
-  .modal-item.item-bloqueado {
-    background: var(--seno-gray-100);
-    opacity: 0.65;
-    cursor: not-allowed;
-  }
-  .item-id {
-    font-size: 0.8rem;
-    color: var(--seno-gray-500);
-    min-width: 2.2rem;
-  }
-  .item-nome {
-    font-size: 0.88rem;
-    color: var(--seno-gray-900);
-    font-weight: 500;
-    flex: 1;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .badge-status {
-    font-size: 0.72rem;
-    font-weight: 600;
-    padding: 0.15rem 0.45rem;
-    border-radius: var(--raio-pill);
-    flex-shrink: 0;
-  }
-  .badge-status.na-atividade {
-    background: var(--seno-green-50);
-    color: var(--seno-green);
-    border: 1px solid var(--seno-green-200);
-  }
-  .badge-status.no-workspace {
-    background: var(--seno-amber-50);
-    color: var(--seno-amber);
-    border: 1px solid var(--seno-amber-200);
+    transition: background-color 0.12s;
   }
 
-  .modal-vazio {
-    text-align: center;
+  .modal-item:hover:not(.desabilitado) {
+    background: var(--seno-gray-50);
+  }
+
+  .modal-item.selecionado {
+    background: var(--seno-blue-100);
+  }
+
+  .modal-item.desabilitado {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .modal-item-nome {
+    flex: 1;
+    min-width: 0;
+    font-size: 0.92rem;
+    font-weight: 500;
+    color: var(--seno-gray-900);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .modal-item-tipo {
+    font-size: 0.78rem;
     color: var(--seno-gray-500);
-    font-size: 0.85rem;
-    padding: 1.5rem;
+    white-space: nowrap;
+  }
+
+  .modal-item-status {
+    font-size: 0.75rem;
+    color: var(--seno-gray-500);
+    white-space: nowrap;
   }
 
   .modal-paginacao {
     display: flex;
     align-items: center;
-    justify-content: center;
-    gap: 0.8rem;
-    padding: 0.6rem 1.25rem;
-    border-top: 1px solid var(--seno-gray-100);
-  }
-  .texto-paginacao {
-    font-size: 0.82rem;
-    color: var(--seno-gray-700);
+    justify-content: space-between;
+    gap: 0.5rem;
   }
 
   .modal-rodape {
     display: flex;
     justify-content: flex-end;
     align-items: center;
-    gap: 0.6rem;
-    padding: 0.85rem 1.25rem;
-    border-top: 1px solid var(--seno-gray-200);
-    background: var(--seno-gray-50);
+    gap: 0.55rem;
   }
-  .peq.azul {
-    background: var(--seno-blue-600);
+
+  .modal-confirmacao {
+    max-width: 27rem;
+  }
+
+  .modal-confirmacao-msg {
+    margin: 0;
+    font-size: 0.92rem;
+    line-height: 1.5;
+    color: var(--seno-gray-700);
+  }
+
+  .btn-perigo-modal {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--seno-red);
     color: var(--seno-white);
-    border-color: var(--seno-blue-600);
+    border: none;
+    border-radius: var(--raio-md);
+    padding: 0.45rem 0.9rem;
+    font-family: inherit;
+    font-size: 0.9rem;
+    font-weight: 600;
+    line-height: 1.4;
+    cursor: pointer;
+    transition: background-color 0.12s;
   }
-  .peq.azul:hover:not(:disabled) {
-    background: var(--seno-blue-700);
+
+  .btn-perigo-modal:hover {
+    background: var(--seno-red-700);
   }
-  .peq.azul:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
+
+  @media (max-width: 860px) {
+    .editor-atividade {
+      grid-template-columns: 1fr;
+      gap: 1.25rem;
+    }
+
+    .sidebar-fixa {
+      position: static;
+    }
   }
 </style>
