@@ -152,6 +152,8 @@ func RegisterRoutes(r *gin.Engine, deps *Dependencies) {
 	atribuicoes.PATCH("/:id", deps.EditarAtribuicao)
 	atribuicoes.DELETE("/:id", deps.ExcluirAtribuicao)
 	atribuicoes.GET("/:id/analytics", deps.AtribuicaoAnalytics)
+	atribuicoes.GET("/:id/dashboard", deps.DashboardAtividade)
+	atribuicoes.GET("/:id/monitor/alunos/:aluno_id/tentativa", deps.MonitorObterTentativa)
 
 	// Tentativa: rascunho do aluno por atribuição (PROJETO §Tentativa);
 	// aqui vai só RequireAuth — o serviço exige cargo student e matrícula
