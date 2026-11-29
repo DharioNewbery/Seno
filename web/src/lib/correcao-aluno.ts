@@ -78,3 +78,40 @@ export function resumirEstadoAtribuicaoAluno(
   }
   return { rotulo: "Não começou", classe: "nao" };
 }
+
+/**
+ * Formata uma duração em segundos para exibição amigável ("1 hora", "2 horas", "1h 30min", "45 min").
+ */
+export function formatarDuracao(duracaoSeg: number | null | undefined): string | null {
+  if (!duracaoSeg || duracaoSeg <= 0) return null;
+  const totalMin = Math.round(duracaoSeg / 60);
+  if (totalMin < 60) return `${totalMin} min`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (m === 0) return h === 1 ? "1 hora" : `${h} horas`;
+  return `${h}h ${m}min`;
+}
+
+/**
+ * Calcula o prazo efetivo de uma tentativa em andamento seguindo a regra do servidor:
+ * min(iniciada_em + duracao_seg, prazo).
+ */
+export function calcularPrazoEfetivo(
+  iniciadaEm: string | null | undefined,
+  duracaoSeg: number | null | undefined,
+  prazo: string | null | undefined,
+): string | null {
+  const prazoMs = prazo ? new Date(prazo).getTime() : NaN;
+  const temPrazo = Number.isFinite(prazoMs);
+
+  if (iniciadaEm && duracaoSeg && duracaoSeg > 0) {
+    const inicioMs = new Date(iniciadaEm).getTime();
+    if (Number.isFinite(inicioMs)) {
+      const fimDuracaoMs = inicioMs + duracaoSeg * 1000;
+      if (!temPrazo || fimDuracaoMs < prazoMs) {
+        return new Date(fimDuracaoMs).toISOString();
+      }
+    }
+  }
+  return temPrazo ? new Date(prazoMs).toISOString() : null;
+}
